@@ -36,6 +36,176 @@
 #include "ass_render.h"
 
 
+typedef struct {
+    int index;
+    float height, start;
+} BorderDistanceSite;
+
+static inline unsigned border_coverage(const Bitmap *mask, int x, int y)
+{
+    int64_t dx = (int64_t) x - mask->left;
+    int64_t dy = (int64_t) y - mask->top;
+    if (!mask->buffer || dx < 0 || dx >= mask->w || dy < 0 || dy >= mask->h)
+        return 0;
+    return mask->buffer[dy * mask->stride + dx];
+}
+
+/* Distance along a row or column to the nearest 50%-coverage crossing.
+ * Interpolate between pixel centres to retain the rasterized edge phase. */
+static void border_edge_line(const Bitmap *mask, int x, int y, bool vertical,
+                             int length, float *dist, ptrdiff_t stride)
+{
+    int dx = !vertical, dy = vertical;
+    int previous = border_coverage(mask, x - dx, y - dy);
+    float edge = -INFINITY;
+    for (int i = 0; i < length; i++, x += dx, y += dy) {
+        int coverage = border_coverage(mask, x, y);
+        if ((previous >= 128) != (coverage >= 128))
+            edge = i - 1 + (127.5f - previous) / (coverage - previous);
+        previous = coverage;
+        float delta = i - edge;
+        dist[i * stride] = delta * delta;
+    }
+    previous = border_coverage(mask, x, y);
+    edge = INFINITY;
+    for (int i = length - 1; i >= 0; i--) {
+        x -= dx;
+        y -= dy;
+        int coverage = border_coverage(mask, x, y);
+        if ((previous >= 128) != (coverage >= 128))
+            edge = i + (127.5f - coverage) / (previous - coverage);
+        previous = coverage;
+        float delta = edge - i;
+        dist[i * stride] = fminf(dist[i * stride], delta * delta);
+    }
+}
+
+/* Complete the squared Euclidean transform perpendicular to the crossings.
+ * The lower envelope visits each parabola at most twice. Each site retains
+ * its height so the envelope can be evaluated in place. */
+static void border_distance_line(float *dist, ptrdiff_t stride, int length,
+                                 BorderDistanceSite *sites)
+{
+    int count = 0;
+    for (int i = 0; i < length; i++) {
+        float height = dist[i * stride];
+        if (!isfinite(height))
+            continue;
+        float start = -INFINITY;
+        while (count) {
+            const BorderDistanceSite *last = &sites[count - 1];
+            start = 0.5f * (i + last->index +
+                            (height - last->height) / (i - last->index));
+            if (start > last->start)
+                break;
+            count--;
+        }
+        sites[count] = (BorderDistanceSite) {
+            i, height, count ? start : -INFINITY,
+        };
+        count++;
+    }
+    if (!count)
+        return;
+    int site = 0;
+    for (int i = 0; i < length; i++) {
+        while (site + 1 < count && sites[site + 1].start < i)
+            site++;
+        float delta = i - sites[site].index;
+        dist[i * stride] = delta * delta + sites[site].height;
+    }
+}
+
+static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
+                                  float *dist, float *vertical,
+                                  BorderDistanceSite *sites)
+{
+    int w = bounds.x_max - bounds.x_min, h = bounds.y_max - bounds.y_min;
+    for (int y = 0; y < h; y++)
+        border_edge_line(mask, bounds.x_min, bounds.y_min + y, false,
+                         w, dist + (size_t) y * w, 1);
+    for (int x = 0; x < w; x++) {
+        border_edge_line(mask, bounds.x_min + x, bounds.y_min, true,
+                         h, vertical + x, w);
+        border_distance_line(dist + x, w, h, sites);
+    }
+    for (int y = 0; y < h; y++)
+        border_distance_line(vertical + (size_t) y * w, 1, w, sites);
+
+    for (size_t i = 0, count = (size_t) w * h; i < count; i++)
+        dist[i] = fminf(dist[i], vertical[i]);
+}
+
+BorderDepthMap *ass_border_depth_map(const Bitmap *inner, const Bitmap *outer,
+                                    ASS_Rect bounds, BorderDepthScratch *scratch)
+{
+    if (!outer->buffer)
+        return NULL;
+    int64_t w = (int64_t) bounds.x_max - bounds.x_min;
+    int64_t h = (int64_t) bounds.y_max - bounds.y_min;
+    // Bound optional scratch space even for off-frame drawings.
+    if (w <= 0 || h <= 0 || w > (16 * 1024 * 1024) / h ||
+            bounds.x_min == INT32_MIN || bounds.y_min == INT32_MIN)
+        return NULL;
+    size_t count = (size_t) (w * h);
+    size_t size = 3 * count * sizeof(float) +
+        FFMAX(w, h) * sizeof(BorderDistanceSite);
+    if (scratch->size < size) {
+        void *data = realloc(scratch->data, size);
+        if (!data)
+            return NULL;
+        scratch->data = data;
+        scratch->size = size;
+    }
+    BorderDepthMap *map = malloc(sizeof(*map) + count * sizeof(*map->pixels));
+    if (!map)
+        return NULL;
+    map->next = NULL;
+    map->bounds = bounds;
+    map->layer = 0;
+    float *di = scratch->data, *dout = di + count, *vertical = dout + count;
+    BorderDistanceSite *sites = (void *) (vertical + count);
+    border_mask_distances(inner, bounds, di, vertical, sites);
+    border_mask_distances(outer, bounds, dout, vertical, sites);
+
+    size_t i = 0;
+    for (int y = bounds.y_min; y < bounds.y_max; y++) {
+        for (int x = bounds.x_min; x < bounds.x_max; x++, i++) {
+            unsigned ci = border_coverage(inner, x, y);
+            unsigned co = border_coverage(outer, x, y);
+            float a = sqrtf(di[i]), b = sqrtf(dout[i]);
+            float span = a + b;
+            float depth;
+            if (ci >= 128)
+                depth = 0;
+            else if (co < 128 || !isfinite(a))
+                depth = 1;
+            else if (span > 0 && isfinite(span))
+                depth = a / span;
+            else
+                depth = 0.5f;
+            if (ci >= 128 || co < 128)
+                span = fabsf(a - b);
+            if (!isfinite(span))
+                span = 1;
+            map->pixels[i] = (BorderDepthPixel) {
+                (uint16_t) (depth * 65535 + 0.5f),
+                (uint16_t) FFMIN(65535, span * 4 + 0.5f),
+            };
+        }
+    }
+    return map;
+}
+
+void ass_free_border_depth_maps(BorderDepthMap *map)
+{
+    while (map) {
+        BorderDepthMap *next = map->next;
+        free(map);
+        map = next;
+    }
+}
+
 static void be_blur_pre(uint8_t *buf, intptr_t stride, intptr_t width, intptr_t height)
 {
     for (int y = 0; y < height; ++y)

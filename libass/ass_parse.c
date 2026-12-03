@@ -1894,20 +1894,43 @@ static void apply_gradient_slide_setting(RenderContext *state, double *setting,
     }
 }
 
+static GradientDirectionMode gradient_direction_keyword(struct arg arg)
+{
+    if (arg.end - arg.start == 3) {
+        if (!memcmp(arg.start, "iso", 3))
+            return GRADIENT_DIRECTION_INSIDE_OUT;
+        if (!memcmp(arg.start, "osi", 3))
+            return GRADIENT_DIRECTION_OUTSIDE_IN;
+    }
+    return GRADIENT_DIRECTION_ANGLE;
+}
+
+static bool border_paint_target(int target)
+{
+    return target == 2 || (target >= STYLE_PAINT_BORDER && target < STYLE_PAINT_GLOBAL);
+}
+
 static void apply_gradient_slide_direction(RenderContext *state, struct arg arg)
 {
     trim_arg_inline(&arg);
     GradientSlideDirection direction = state->default_slide_direction;
     if (arg.start != arg.end) {
-        double angle;
-        if (!parse_double_arg_strict(arg, &angle))
-            return;
-        angle = fmod(angle, 360);
-        if (angle < 0)
-            angle += 360;
-        direction = (GradientSlideDirection) {
-            .angle = angle > 0 && angle < 360 ? angle : 0, .set = true,
-        };
+        GradientDirectionMode mode = gradient_direction_keyword(arg);
+        if (mode != GRADIENT_DIRECTION_ANGLE) {
+            /* Preserve the numeric override for non-border channels. */
+            direction = state->gradient_slide.direction;
+            direction.mode = mode;
+        } else {
+            double angle;
+            if (!parse_double_arg_strict(arg, &angle))
+                return;
+            angle = fmod(angle, 360);
+            if (angle < 0)
+                angle += 360;
+            direction = (GradientSlideDirection) {
+                .angle = angle > 0 && angle < 360 ? angle : 0, .set = true,
+            };
+        }
     }
     state->gradient_slide.direction = direction;
     if (state->style_extension_parse)
@@ -2392,15 +2415,25 @@ static bool split_mangetsu_gradient_raw_args(char *start, char *end,
     }
 }
 
+static bool parse_gradient_direction(RenderContext *state, struct arg arg,
+                                     MangetsuGradientLayer *layer, bool border)
+{
+    layer->direction_mode = gradient_direction_keyword(arg);
+    layer->needs_border_depth = layer->direction_mode != GRADIENT_DIRECTION_ANGLE;
+    if (layer->needs_border_depth)
+        return border;
+    return expression_number(state, arg, &layer->angle);
+}
+
 static bool parse_mangetsu_gradient_args(RenderContext *state, struct arg *args, int nargs,
-                                         MangetsuGradientLayer *out)
+                                         MangetsuGradientLayer *out, bool border)
 {
     if (nargs < 3 || !(nargs & 1) ||
             nargs > 2 * MANGETSU_GRADIENT_MAX_STOPS - 1)
         return false;
 
     MangetsuGradientLayer parsed = {0};
-    if (!expression_number(state, args[0], &parsed.angle) ||
+    if (!parse_gradient_direction(state, args[0], &parsed, border) ||
             !parse_ass_color_arg_strict(args[1], &parsed.stops[0].color))
         return false;
 
@@ -2438,14 +2471,14 @@ static bool parse_mangetsu_gradient_args(RenderContext *state, struct arg *args,
 }
 
 static bool parse_mangetsu_alpha_gradient_args(RenderContext *state, struct arg *args, int nargs,
-                                               MangetsuGradientLayer *out)
+                                               MangetsuGradientLayer *out, bool border)
 {
     if (nargs < 3 || !(nargs & 1) ||
             nargs > 2 * MANGETSU_GRADIENT_MAX_STOPS - 1)
         return false;
 
     MangetsuGradientLayer parsed = {0};
-    if (!expression_number(state, args[0], &parsed.angle) ||
+    if (!parse_gradient_direction(state, args[0], &parsed, border) ||
             !parse_ass_alpha_arg_strict(args[1], &parsed.stops[0].color))
         return false;
 
@@ -2483,25 +2516,25 @@ static bool parse_mangetsu_alpha_gradient_args(RenderContext *state, struct arg 
 }
 
 static bool parse_mangetsu_gradient_raw_args(RenderContext *state, char *start, char *end,
-                                             MangetsuGradientLayer *out)
+                                             MangetsuGradientLayer *out, bool border)
 {
     struct arg args[2 * MANGETSU_GRADIENT_MAX_STOPS - 1];
     int nargs = 0;
     return split_mangetsu_gradient_raw_args(start, end, args,
                                             sizeof(args) / sizeof(args[0]),
                                             &nargs) &&
-           parse_mangetsu_gradient_args(state, args, nargs, out);
+           parse_mangetsu_gradient_args(state, args, nargs, out, border);
 }
 
 static bool parse_mangetsu_alpha_gradient_raw_args(RenderContext *state, char *start, char *end,
-                                                   MangetsuGradientLayer *out)
+                                                   MangetsuGradientLayer *out, bool border)
 {
     struct arg args[2 * MANGETSU_GRADIENT_MAX_STOPS - 1];
     int nargs = 0;
     return split_mangetsu_gradient_raw_args(start, end, args,
                                             sizeof(args) / sizeof(args[0]),
                                             &nargs) &&
-           parse_mangetsu_alpha_gradient_args(state, args, nargs, out);
+           parse_mangetsu_alpha_gradient_args(state, args, nargs, out, border);
 }
 
 /* Four coordinates precede the existing Mangetsu angle-and-stop grammar. */
@@ -2509,7 +2542,7 @@ static bool parse_mangetsu_alpha_gradient_raw_args(RenderContext *state, char *s
     (4 + 2 * MANGETSU_GRADIENT_MAX_STOPS - 1)
 
 static bool parse_mangetsu_positioned_gradient_raw_args(RenderContext *state,
-    char *start, char *end, MangetsuGradientLayer *out, bool alpha)
+    char *start, char *end, MangetsuGradientLayer *out, bool alpha, bool border)
 {
     struct arg args[MANGETSU_POSITIONED_GRADIENT_MAX_ARGS];
     int nargs = 0;
@@ -2524,8 +2557,8 @@ static bool parse_mangetsu_positioned_gradient_raw_args(RenderContext *state,
             !expression_number(state, args[1], &y1) ||
             !expression_number(state, args[2], &x2) ||
             !expression_number(state, args[3], &y2) ||
-            !(alpha ? parse_mangetsu_alpha_gradient_args(state, args + 4, nargs - 4, &parsed) :
-                       parse_mangetsu_gradient_args(state, args + 4, nargs - 4, &parsed)))
+            !(alpha ? parse_mangetsu_alpha_gradient_args(state, args + 4, nargs - 4, &parsed, border) :
+                       parse_mangetsu_gradient_args(state, args + 4, nargs - 4, &parsed, border)))
         return false;
 
     parsed.coordinate_mode = MANGETSU_GRADIENT_POSITIONED_RECT;
@@ -2836,9 +2869,15 @@ static bool transform_mangetsu_gradient_layer(RenderContext *state,
     result.coordinate_mode = target->coordinate_mode;
     result.segment_id = source_active ?
         source.segment_id : ++state->mangetsu_gradient_next_id;
-    result.angle = source_active ?
+    const MangetsuGradientLayer *orientation =
+        source_active && pwr < 0.5 ? &source : target;
+    result.direction_mode = orientation->direction_mode;
+    result.needs_border_depth = result.direction_mode != GRADIENT_DIRECTION_ANGLE;
+    result.angle = source_active &&
+        source.direction_mode == GRADIENT_DIRECTION_ANGLE &&
+        target->direction_mode == GRADIENT_DIRECTION_ANGLE ?
         interpolate_mangetsu_angle(source.angle, target->angle, pwr) :
-        target->angle;
+        orientation->angle;
     result.n_stops = count;
     if (result.coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT) {
         result.script_x1 = source_active ?
@@ -2897,7 +2936,7 @@ static MangetsuGradientLayer gradient_vector_endpoint(const GradientValues *vect
 static bool set_gradient_slide(RenderContext *state, MangetsuGradientLayer *dst,
                                const MangetsuGradientLayer *target,
                                const GradientValues *vector, uint32_t solid,
-                               double width, double pwr, bool alpha)
+                               double width, double pwr, bool alpha, int paint_target)
 {
     if (!(pwr > 0))
         return true;
@@ -2924,6 +2963,13 @@ static bool set_gradient_slide(RenderContext *state, MangetsuGradientLayer *dst,
         .target = *target, .width = width, .progress = pwr,
         .direction = state->gradient_slide.direction,
     };
+    if (border_paint_target(paint_target) &&
+            ((paint_target >= STYLE_PAINT_BOX && paint_target < STYLE_PAINT_WAITING) ||
+             state->border_style != 3)) {
+        slide->direction.set |= slide->direction.mode != GRADIENT_DIRECTION_ANGLE;
+    } else {
+        slide->direction.mode = GRADIENT_DIRECTION_ANGLE;
+    }
     if (slide->source.slide)
         slide->source.slide->references++;
     if (!slide->source.active && target->coordinate_mode != MANGETSU_GRADIENT_POSITIONED_RECT) {
@@ -2932,8 +2978,12 @@ static bool set_gradient_slide(RenderContext *state, MangetsuGradientLayer *dst,
     }
     state->gradient_slides = slide;
     *dst = *target;
-    if (!target->active || target->coordinate_mode == MANGETSU_GRADIENT_VECTOR)
+    if (!target->active || target->coordinate_mode == MANGETSU_GRADIENT_VECTOR) {
         dst->angle = source.angle;
+        dst->direction_mode = source.direction_mode;
+    }
+    dst->needs_border_depth = source.needs_border_depth || target->needs_border_depth ||
+        slide->direction.mode != GRADIENT_DIRECTION_ANGLE;
     dst->active = true;
     /* Slides need the same attached bounds even when one endpoint is fixed.
      * Their individual coordinate spaces are retained in the snapshots. */
@@ -2968,7 +3018,7 @@ static bool slide_gradient_to_solid(RenderContext *state, int target, bool alpha
     }
     MangetsuGradientLayer solid = {.n_stops = 1, .angle = gradient->angle};
     solid.stops[0].color = value;
-    set_gradient_slide(state, gradient, &solid, vector, old, width, pwr, alpha);
+    set_gradient_slide(state, gradient, &solid, vector, old, width, pwr, alpha, target);
     return true;
 }
 
@@ -2996,14 +3046,14 @@ static void apply_positioned_alpha_tag(RenderContext *state, char *name_end,
             return;
         }
     } else if (!parse_mangetsu_positioned_gradient_raw_args(state, name_end + 1, q - 1,
-                                                             &target, true)) {
+                                                             &target, true, false)) {
         return;
     }
     if (nested) {
         MangetsuGradientLayer value = state->positioned_alpha_mask ?
             state->positioned_alpha_mask->gradient : (MangetsuGradientLayer) {0};
         if (width >= 0 ?
-                !set_gradient_slide(state, &value, &target, NULL, 0, width, pwr, true) :
+                !set_gradient_slide(state, &value, &target, NULL, 0, width, pwr, true, STYLE_PAINT_GLOBAL) :
                 !transform_mangetsu_gradient_layer(state, &value, &target, 0, pwr, true))
             return;
         target = value;
@@ -3045,7 +3095,7 @@ static bool apply_mangetsu_positioned_gradient_tag(
 
     MangetsuGradientLayer gradient;
     if (!parse_mangetsu_positioned_gradient_raw_args(state, raw_start, raw_end,
-                                                      &gradient, false))
+                                                      &gradient, false, is_border))
         return true;
 
     int paint_target = is_border ? style_border_target(layer) : layer;
@@ -3061,7 +3111,7 @@ static bool apply_mangetsu_positioned_gradient_tag(
         MangetsuGradientLayer *rich;
         style_paint_slots(state, paint_target, false, &vector, &rich);
         if (!(pwr > 0) || !set_gradient_slide(state, dst, &gradient, vector,
-                                             solid, width, pwr, false))
+                                             solid, width, pwr, false, paint_target))
             return true;
     }
     if (is_border) {
@@ -3228,7 +3278,7 @@ static void apply_secondary_outline_gradient(RenderContext *state,
     }
 
     MangetsuGradientLayer gradient;
-    if (!parse_mangetsu_gradient_raw_args(state, raw_start, raw_end, &gradient) ||
+    if (!parse_mangetsu_gradient_raw_args(state, raw_start, raw_end, &gradient, true) ||
             (pwr <= 0.0 && paint->type == KARAOKE_OUTLINE_UNSET))
         return;
 
@@ -3239,7 +3289,7 @@ static void apply_secondary_outline_gradient(RenderContext *state,
     if (nested) {
         if (width >= 0 ?
                 !set_gradient_slide(state, &paint->gradient, &gradient, &paint->vector,
-                                    paint->color, width, pwr, false) :
+                                    paint->color, width, pwr, false, STYLE_PAINT_WAITING) :
                 !transform_mangetsu_gradient_layer(state, &paint->gradient,
                                                    &gradient, paint->color, pwr, false))
             return;
@@ -3362,10 +3412,10 @@ static bool apply_mangetsu_gradient_tag(RenderContext *state,
         MangetsuGradientLayer gradient;
         if (is_alpha) {
             if (!parse_mangetsu_alpha_gradient_raw_args(state, raw_start, raw_end,
-                                                        &gradient))
+                                                        &gradient, is_border || layer == 2))
                 return true;
         } else if (!parse_mangetsu_gradient_raw_args(state, raw_start, raw_end,
-                                                     &gradient)) {
+                                                     &gradient, is_border || layer == 2)) {
             return true;
         }
 
@@ -3391,7 +3441,7 @@ static bool apply_mangetsu_gradient_tag(RenderContext *state,
             MangetsuGradientLayer *rich;
             style_paint_slots(state, paint_target, is_alpha, &vector, &rich);
             if (!(pwr > 0) || !set_gradient_slide(state, current, &gradient, vector,
-                                                 solid_value, width, pwr, is_alpha))
+                                                 solid_value, width, pwr, is_alpha, paint_target))
                 return true;
         }
         if (is_border && is_alpha) {
@@ -3896,14 +3946,14 @@ static void apply_box_gradient_tag(RenderContext *state, NumberedBorderTag tag,
             return;
         }
         MangetsuGradientLayer parsed;
-        if (alpha ? !parse_mangetsu_alpha_gradient_raw_args(state, raw.start, raw.end, &parsed) :
-                    !parse_mangetsu_gradient_raw_args(state, raw.start, raw.end, &parsed))
+        if (alpha ? !parse_mangetsu_alpha_gradient_raw_args(state, raw.start, raw.end, &parsed, true) :
+                    !parse_mangetsu_gradient_raw_args(state, raw.start, raw.end, &parsed, true))
             return;
         if (nested) {
             double width = gradient_slide_width(state, STYLE_PAINT_BOX + layer, alpha);
             if (width >= 0 ?
                     !(pwr > 0) || !set_gradient_slide(state, dst, &parsed, &border->gradient,
-                                                     solid, width, pwr, alpha) :
+                                                     solid, width, pwr, alpha, STYLE_PAINT_BOX + layer) :
                     !transform_mangetsu_gradient_layer(state, dst, &parsed, solid, pwr, alpha))
                 return;
         } else {
@@ -4958,9 +5008,10 @@ static void compile_style_paint(RenderContext *state, const StylePaintTag *tag,
     } else {
         struct arg raw = {name_end + 1, end - 1};
         if (parse_mangetsu_gradient_reset_arg(raw)) return;
-        bool valid = tag->positioned ? parse_mangetsu_positioned_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient, tag->alpha) :
-            tag->alpha ? parse_mangetsu_alpha_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient) :
-                         parse_mangetsu_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient);
+        bool border = border_paint_target(tag->target);
+        bool valid = tag->positioned ? parse_mangetsu_positioned_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient, tag->alpha, border) :
+            tag->alpha ? parse_mangetsu_alpha_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient, border) :
+                         parse_mangetsu_gradient_raw_args(state, raw.start, raw.end, &paint.value.gradient, border);
         if (!valid) goto invalid;
     }
     builder->paints[builder->n_paints++] = paint;
@@ -5037,7 +5088,7 @@ static bool transform_gradient_vector(RenderContext *state, int target, bool alp
     MangetsuGradientLayer endpoint = gradient_vector_endpoint(&values, alpha);
     if (pwr >= 1)
         ass_mangetsu_gradient_layer_reset(gradient);
-    else if (!set_gradient_slide(state, gradient, &endpoint, vector, solid, width, pwr, alpha))
+    else if (!set_gradient_slide(state, gradient, &endpoint, vector, solid, width, pwr, alpha, target))
         return true;
 
     if (target == STYLE_PAINT_WAITING) {

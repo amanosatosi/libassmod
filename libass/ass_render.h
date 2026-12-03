@@ -409,6 +409,7 @@ typedef struct {
     Bitmap *bm, *bm_o, *bm_s;   // glyphs, layer-1 outline, shadow bitmaps
     Bitmap *bm_border[ASS_BORDER_LAYERS_MAX - 1];
     CompositeHashValue *image;
+    const BorderDepthMap *active_border_depth; // borrowed while painting a ring
     GradientState gradient;
     MangetsuGradientState mangetsu_gradient;
     PositionedAlphaMask *positioned_alpha_mask;

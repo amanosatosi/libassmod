@@ -42,7 +42,13 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
-        run: meson test -C build --no-rebuild --print-errorlogs --logbase gradient-leaks gradient-slide-lifetime gradient-slide-allocation-failure dynamic-expressions
+        run: meson test -C build --no-rebuild --print-errorlogs --logbase gradient-leaks border-gradient-depth gradient-slide-lifetime gradient-slide-allocation-failure dynamic-expressions
+      - name: Render numeric, inside-out, outside-in and mixed border directions
+        if: ${{ always() && matrix.name == 'Shared library' && steps.build.outcome == 'success' }}
+        env:
+          GRADIENT_TEST_FONT: compare/test/font1.ttf
+          BORDER_GRADIENT_VISUAL: build/border-gradient-directions.ppm
+        run: build/test/gradient_surface_unit --border-depth
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,6 +57,7 @@ jobs:
           path: |
             build/meson-logs/testlog*
             build/meson-logs/gradient-leaks*
+            build/border-gradient-directions.ppm
   slide-performance:
     runs-on: ubuntu-latest
     timeout-minutes: 20

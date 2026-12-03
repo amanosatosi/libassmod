@@ -36,6 +36,26 @@ typedef struct {
     uint8_t *buffer;      // h * stride buffer
 } Bitmap;
 
+typedef struct {
+    uint16_t depth, thickness; // 0..65535 normalized depth, thickness in quarter pixels
+} BorderDepthPixel;
+
+typedef struct border_depth_map {
+    struct border_depth_map *next;
+    ASS_Rect bounds;
+    int layer;
+    BorderDepthPixel pixels[];
+} BorderDepthMap;
+
+typedef struct {
+    void *data;
+    size_t size;
+} BorderDepthScratch;
+
+BorderDepthMap *ass_border_depth_map(const Bitmap *inner, const Bitmap *outer,
+                                    ASS_Rect bounds, BorderDepthScratch *scratch);
+void ass_free_border_depth_maps(BorderDepthMap *map);
+
 bool ass_alloc_bitmap(const BitmapEngine *engine, Bitmap *bm, int32_t w, int32_t h, bool zero);
 bool ass_realloc_bitmap(const BitmapEngine *engine, Bitmap *bm, int32_t w, int32_t h);
 bool ass_copy_bitmap(const BitmapEngine *engine, Bitmap *dst, const Bitmap *src);

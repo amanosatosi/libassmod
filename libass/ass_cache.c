@@ -193,6 +193,7 @@ static void composite_destruct(void *key, void *value)
     ass_free_bitmap(&v->bm);
     ass_free_bitmap(&v->bm_o);
     ass_free_bitmap(&v->bm_s);
+    ass_free_border_depth_maps(v->border_depth);
     for (int j = 0; j < ASS_BORDER_LAYERS_MAX - 1; j++)
         ass_free_bitmap(&v->bm_border[j]);
     for (size_t i = 0; i < k->bitmap_count; i++) {

@@ -39,15 +39,21 @@ static const char header[] =
 #define RGB "(0,&H0000FF&,&HFF0000&)"
 #define ALPHA "(0,&H00&,&HC0&)"
 
-static ASS_Track *track_for(ASS_Library *lib, const char *text)
+static ASS_Track *track_for_style(ASS_Library *lib, const char *text, const char *metadata)
 {
-    size_t n = strlen(header) + strlen(text) + 128;
+    size_t n = strlen(header) + strlen(text) + strlen(metadata) + 128;
     char *script = malloc(n);
     if (!script) return NULL;
-    snprintf(script, n, "%sDialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,%s\n", header, text);
+    snprintf(script, n, "%s%sDialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,%s\n",
+             header, metadata, text);
     ASS_Track *track = ass_read_memory(lib, script, strlen(script), NULL);
     free(script);
     return track;
+}
+
+static ASS_Track *track_for(ASS_Library *lib, const char *text)
+{
+    return track_for_style(lib, text, "");
 }
 
 static void release(Frame *frame) { free(frame->pixels); frame->pixels = NULL; }
@@ -1427,6 +1433,266 @@ static bool slide_lifetime(ASS_Library *lib, ASS_Renderer *renderer)
     return check(ok, "slide depth limit, positioned mask completion or reverse seek");
 }
 
+#define BORDER_DRAW "\\an7\\pos(100,100)\\p1\\1a&HFF&"
+#define BORDER_SHAPES "}m 0 0 l 200 0 200 100 0 100 " \
+    "m 60 26 l 60 74 140 74 140 26 m 240 20 l 290 20 290 80 240 80"
+#define BORDER_STOPS "&H0000FF&,&HFF0000&"
+#define BORDER_ISO "\\3grd(iso," BORDER_STOPS ")"
+#define BORDER_OSI "\\3grd(osi," BORDER_STOPS ")"
+#define BORDER_MIXED "\\1bs12\\2bs12\\3bs10" BORDER_ISO \
+    "\\2bgrd(osi,&H00FF00&,&HFFFF00&)\\3bgrd(90,&H0080FF&,&HFF00FF&)"
+
+static bool border_depth_pair(ASS_Library *lib, ASS_Renderer *renderer,
+                              const char *geometry, const char *body, long long now)
+{
+    char text[768];
+    Frame iso = {0}, osi = {0};
+    snprintf(text, sizeof(text), "{%s%s%s", geometry, BORDER_ISO, body);
+    bool rendered = render(lib, renderer, text, now, &iso);
+    snprintf(text, sizeof(text), "{%s%s%s", geometry, BORDER_OSI, body);
+    rendered &= render(lib, renderer, text, now, &osi);
+    int type = IMAGE_TYPE_OUTLINE;
+    bool ok = rendered && same_mask(&iso, &osi, type) && red_blue(&iso, type);
+    if (ok) {
+        for (int y = 0; y < H && ok; y++) {
+            for (int x = 0; x < W && ok; x++) {
+                const uint8_t *a = pixel(&iso, type, x, y);
+                const uint8_t *b = pixel(&osi, type, x, y);
+                ok = abs(a[0] - b[2]) <= 1 && abs(a[2] - b[0]) <= 1;
+            }
+        }
+    }
+    release(&iso);
+    release(&osi);
+    return ok;
+}
+
+static bool border_depth_pixels(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    int type = IMAGE_TYPE_OUTLINE;
+    Frame iso = {0}, rgb = {0}, mixed = {0}, alpha = {0}, numeric = {0};
+    bool ok = render(lib, renderer, "{" BORDER_DRAW "\\xbord20\\ybord10"
+                     BORDER_ISO BORDER_SHAPES, 0, &iso) &&
+              render(lib, renderer, "{" BORDER_DRAW "\\xbord20\\ybord10"
+                     "\\1bgrd(iso,&H0000FF&,50%,&H00FF00&,&HFF0000&)"
+                     BORDER_SHAPES, 0, &rgb) &&
+              render(lib, renderer, "{" BORDER_DRAW "\\xbord20\\ybord10"
+                     BORDER_ISO "\\1bga(osi,&H00&,&HC0&)" BORDER_SHAPES, 0, &alpha) &&
+              render(lib, renderer, "{" BORDER_DRAW "\\xbord20\\ybord10"
+                     "\\3grd(0," BORDER_STOPS ")" BORDER_SHAPES, 0, &numeric) &&
+              render(lib, renderer, "{" BORDER_DRAW BORDER_MIXED BORDER_SHAPES, 0, &mixed);
+    if (ok) {
+        // Same contour, opposite normals. The horizontal stroke is twice as
+        // thick, so equal fractions lie at different distances in pixels.
+        ok &= check(pixel(&iso, type, 98, 150)[0] > 210 &&
+                    pixel(&iso, type, 81, 150)[2] > 210 &&
+                    pixel(&iso, type, 301, 150)[0] > 210 &&
+                    pixel(&iso, type, 162, 150)[0] > 160 &&
+                    pixel(&iso, type, 178, 150)[2] > 175 &&
+                    pixel(&iso, type, 338, 150)[0] > 210,
+                    "border depth along both sides, an internal hole and a disconnected shape");
+        ok &= check(abs(pixel(&iso, type, 89, 150)[2] -
+                        pixel(&iso, type, 150, 94)[2]) < 20 &&
+                    pixel(&rgb, type, 89, 150)[1] > 205 &&
+                    pixel(&alpha, type, 98, 150)[3] < 110 &&
+                    pixel(&alpha, type, 81, 150)[3] > 210,
+                    "anisotropic normalization, intermediate color stop and independent alpha");
+        ok &= check(same_mask(&iso, &numeric, type) &&
+                    pixel(&numeric, type, 81, 150)[0] > 235 &&
+                    !same_target(&iso, &numeric, type),
+                    "numeric gradient comparison and unchanged outline coverage");
+        ok &= check(pixel(&mixed, type, 98, 150)[0] > 200 &&
+                    pixel(&mixed, type, 89, 150)[2] > 200 &&
+                    pixel(&mixed, type, 86, 150)[2] > 200 &&
+                    pixel(&mixed, type, 77, 150)[1] > 220 &&
+                    pixel(&mixed, type, 77, 150)[2] < 60 &&
+                    pixel(&mixed, type, 71, 125)[1] > pixel(&mixed, type, 71, 170)[1],
+                    "mixed directions and independent multi-border endpoints");
+    }
+    release(&iso);
+    release(&rgb);
+    release(&mixed);
+    release(&alpha);
+    release(&numeric);
+    return ok;
+}
+
+static bool border_depth_slides(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    const char *cases[][3] = {
+        {"iso", "", "0"},
+        {"osi", "", "0"},
+        {"0", "\\grdsdiso", "0"},
+        {"0", "\\grdsdosi", "0"},
+        {"0", "\\grdsdiso", "($height-$height+8)"},
+    };
+    const int type = IMAGE_TYPE_OUTLINE;
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        char text[512];
+        snprintf(text, sizeof(text), "{" BORDER_DRAW "\\bord20\\3grds%s%s"
+                 "\\3grd(0,&H0000FF&,&H0000FF&)\\t(0,1000,\\3grd(%s,&HFF0000&,&HFF0000&))"
+                 BORDER_SHAPES, cases[i][2], cases[i][1], cases[i][0]);
+        Frame start = {0}, middle = {0}, end = {0}, sought = {0};
+        ASS_Track *track = track_for(lib, text);
+        bool good = track && render_track(renderer, track, 500, &middle) &&
+            render_track(renderer, track, 0, &start) &&
+            render_track(renderer, track, 1000, &end) &&
+            render_track(renderer, track, 500, &sought);
+        if (good) {
+            bool inside_out = i % 2 == 0;
+            int near = inside_out ? 98 : 81, far = inside_out ? 81 : 98;
+            good &= pixel(&start, type, near, 150)[0] > 240 &&
+                    pixel(&end, type, far, 150)[2] > 240 &&
+                    pixel(&middle, type, near, 150)[2] > 240 &&
+                    pixel(&middle, type, far, 150)[0] > 240 &&
+                    same_target(&middle, &sought, type);
+            const uint8_t *seam = pixel(&middle, type, 89, 150);
+            good &= i == 4 ? seam[0] > 40 && seam[2] > 40 : !seam[0] || !seam[2];
+        }
+        ok &= check(good, "contour wipe direction, width, endpoints or reverse seek");
+        if (track) ass_free_track(track);
+        release(&start);
+        release(&middle);
+        release(&end);
+        release(&sought);
+    }
+
+    Frame independent = {0}, fallback = {0};
+    ok &= render(lib, renderer, "{" BORDER_DRAW "\\bord20\\3grds0\\grdsd0"
+        "\\3c&H00FF00&\\t(0,1000," BORDER_ISO ")" BORDER_SHAPES, 500, &independent) &&
+          render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO BORDER_SHAPES,
+                 500, &fallback);
+    if (independent.pixels && fallback.pixels)
+        ok &= check(!memcmp(pixel(&independent, type, 89, 150), pixel(&fallback, type, 89, 150), 4) &&
+                    pixel(&independent, type, 301, 150)[1] > 240,
+                    "numeric wipe direction with a contour-oriented destination");
+    release(&independent);
+    release(&fallback);
+    return ok;
+}
+
+static bool border_depth_sources(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    int type = IMAGE_TYPE_OUTLINE;
+    bool ok = true;
+    const char *metadata = "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,"
+                           "{" BORDER_ISO "}\\n";
+    Frame reference = {0};
+    if (!render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO BORDER_SHAPES, 0, &reference))
+        return false;
+
+    const char *paint[] = {"", BORDER_OSI "\\3grd()", BORDER_OSI "\\rDefault"
+        BORDER_DRAW "\\bord20", "\\1bpgrd(0,0,640,360,iso," BORDER_STOPS ")"};
+    for (size_t i = 0; i < sizeof(paint) / sizeof(*paint); i++) {
+        char text[768];
+        snprintf(text, sizeof(text), "{" BORDER_DRAW "\\bord20%s" BORDER_SHAPES, paint[i]);
+        ASS_Track *track = track_for_style(lib, text, metadata);
+        Frame actual = {0};
+        ok &= check(track && render_track(renderer, track, 0, &actual) &&
+                    same_target(&reference, &actual, type),
+                    "inherited, reset or positioned contour border");
+        if (track) ass_free_track(track);
+        release(&actual);
+    }
+    release(&reference);
+
+    Frame before = {0}, after = {0}, zero = {0}, solid = {0};
+    const char *control = "\\1grd(0," BORDER_STOPS ")\\2gra(0,&H00&,&H80&)"
+        "\\4grd(90," BORDER_STOPS ")\\pgrdalpha(0,0,640,360,0,&H00&,&H80&)";
+    char text[1024];
+    snprintf(text, sizeof(text), "{\\an7\\pos(100,100)\\p1\\shad12%s" BORDER_SHAPES, control);
+    ok &= render(lib, renderer, text, 0, &before);
+    snprintf(text, sizeof(text), "{\\an7\\pos(100,100)\\p1\\shad12%s"
+             "\\1grd(iso,&HFFFFFF&,&HFFFFFF&)\\2gra(osi,&HFF&,&HFF&)"
+             "\\4grd(osi,&HFFFFFF&,&HFFFFFF&)\\pgrdalpha(0,0,640,360,iso,&HFF&,&HFF&)"
+             BORDER_SHAPES, control);
+    ok &= render(lib, renderer, text, 0, &after);
+    ok &= check(before.pixels && after.pixels &&
+                same_target(&before, &after, IMAGE_TYPE_CHARACTER) &&
+                same_target(&before, &after, IMAGE_TYPE_SHADOW), "non-border directions changed paint");
+    ok &= render(lib, renderer, "{" BORDER_DRAW "\\bord0" BORDER_ISO BORDER_SHAPES, 0, &zero);
+    ok &= render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO
+                 "\\1bc&H00FF00&" BORDER_SHAPES, 0, &solid);
+    ok &= check(zero.pixels && !coverage(&zero, type) && solid.pixels && flat_green(&solid, type),
+                "zero-width border or solid gradient disable");
+    release(&before);
+    release(&after);
+    release(&zero);
+    release(&solid);
+    return ok;
+}
+
+static bool border_depth_visual(ASS_Library *lib, ASS_Renderer *renderer, const char *path)
+{
+    const char *cases[] = {
+        "\\bord20\\3grd(90," BORDER_STOPS ")", "\\bord20" BORDER_ISO,
+        "\\bord20" BORDER_OSI, BORDER_MIXED,
+    };
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return false;
+    // Numeric, iso, osi and mixed layers, from top to bottom.
+    fprintf(file, "P6\n410 %zu\n255\n", 172 * (sizeof(cases) / sizeof(*cases)));
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        char text[768];
+        snprintf(text, sizeof(text), "{" BORDER_DRAW "%s\\1a&H00&\\1c&H282828&" BORDER_SHAPES, cases[i]);
+        Frame frame = {0};
+        if (!render(lib, renderer, text, 0, &frame)) {
+            release(&frame);
+            ok = false;
+            break;
+        }
+        for (int y = 64; y < 236; y++) for (int x = 64; x < 474; x++) {
+            const uint8_t *outline = pixel(&frame, IMAGE_TYPE_OUTLINE, x, y);
+            const uint8_t *fill = pixel(&frame, IMAGE_TYPE_CHARACTER, x, y);
+            for (int c = 0; c < 3; c++) {
+                unsigned v = outline[c] + 18 * (255 - outline[3]) / 255;
+                fputc(fill[c] + v * (255 - fill[3]) / 255, file);
+            }
+        }
+        release(&frame);
+    }
+    return fclose(file) == 0 && ok;
+}
+
+static bool border_depth(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    bool ok = border_depth_pixels(lib, renderer);
+    ok &= border_depth_slides(lib, renderer);
+    ok &= border_depth_sources(lib, renderer);
+    const char *geometry[] = {
+        "\\xbord20\\ybord10", "\\bord13\\frz25\\fscx120\\fscy75",
+        "\\bord14\\frx20\\fry-25\\fax0.1",
+        "\\bord15\\mpersp(0.12,0.02,1,0.06,0.8,1,0.21,0.94)",
+        "\\bord8\\t(0,1000,\\bord24)\\move(100,100,140,120,0,1000)",
+    };
+    for (size_t i = 0; i < sizeof(geometry) / sizeof(*geometry); i++) {
+        char tags[512];
+        snprintf(tags, sizeof(tags), "%s%s", BORDER_DRAW, geometry[i]);
+        if (i == 4)
+            snprintf(tags, sizeof(tags), "\\an7\\p1\\1a&HFF&%s", geometry[i]);
+        ok &= check(border_depth_pair(lib, renderer, tags, BORDER_SHAPES, 500), geometry[i]);
+    }
+    ok &= check(border_depth_pair(lib, renderer, "\\an5\\pos(320,180)\\fs64\\bord12",
+                                  "}O   O\\NO O", 0), "multiline text and glyph holes");
+    Frame box = {0}, waiting = {0};
+    ok &= render(lib, renderer, "{" BOX "\\4c&H202020&\\boxr18\\bbs18"
+                 "\\bbgrd(iso," BORDER_STOPS ")\\bbga(osi,&H00&,&H60&)}BOX", 0, &box);
+    ok &= render(lib, renderer, "{\\an5\\pos(320,180)\\fs60\\bord14\\kf300"
+                 "\\3sgrd(osi," BORDER_STOPS ")}OOOO", 0, &waiting);
+    ok &= check(box.pixels && red_blue(&box, IMAGE_TYPE_OUTLINE), "BS4 ring contour paint");
+    ok &= check(waiting.pixels && red_blue(&waiting, IMAGE_TYPE_OUTLINE), "waiting outline contour paint");
+    release(&box);
+    release(&waiting);
+
+    const char *visual_path = getenv("BORDER_GRADIENT_VISUAL");
+    if (visual_path)
+        ok &= check(border_depth_visual(lib, renderer, visual_path), "write border gradient visual comparison");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     ASS_Library *lib = ass_library_init();
@@ -1434,7 +1700,8 @@ int main(int argc, char **argv)
     if (!renderer) return 2;
     ass_set_frame_size(renderer, W, H);
     bool direction_only = argc == 2 && !strcmp(argv[1], "--slide-direction");
-    if (direction_only || (argc == 2 && !strcmp(argv[1], "--slide-lifetime"))) {
+    bool border_only = argc == 2 && !strcmp(argv[1], "--border-depth");
+    if (direction_only || border_only || (argc == 2 && !strcmp(argv[1], "--slide-lifetime"))) {
         // Use a bundled face without a host provider. Event parsing still
         // requires a font, even when the only glyph is a drawing.
         const char *font_path = getenv("GRADIENT_TEST_FONT");
@@ -1444,7 +1711,8 @@ int main(int argc, char **argv)
             return 2;
         }
         ass_set_fonts(renderer, font_path, NULL, ASS_FONTPROVIDER_NONE, NULL, 0);
-        bool ok = direction_only ? slide_direction(lib, renderer) : slide_lifetime(lib, renderer);
+        bool ok = direction_only ? slide_direction(lib, renderer) :
+                  border_only ? border_depth(lib, renderer) : slide_lifetime(lib, renderer);
         ass_renderer_done(renderer); ass_library_done(lib);
         return ok ? 0 : 1;
     }

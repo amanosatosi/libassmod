@@ -126,6 +126,7 @@ END(BorderHashKey)
 // describes post-combining effects
 START(filter, filter_desc)
     GENERIC(int, flags)
+    GENERIC(unsigned, border_depth)
     GENERIC(int, be)
     GENERIC(int, blur_x)
     GENERIC(int, blur_y)

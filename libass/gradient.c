@@ -268,6 +268,7 @@ bool ass_mangetsu_gradient_layer_equal(const MangetsuGradientLayer *a,
         return false;
     if (a->type != b->type || a->coordinate_mode != b->coordinate_mode ||
             a->segment_id != b->segment_id || a->angle != b->angle ||
+            a->direction_mode != b->direction_mode ||
             a->n_stops != b->n_stops)
         return false;
     if (a->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT &&
@@ -316,9 +317,17 @@ static double mangetsu_project(double x, double y, double dx, double dy)
     return x * dx + y * dy;
 }
 
-static double mangetsu_gradient_position(const MangetsuGradientLayer *layer,
-                                         double x, double y)
+static inline double oriented_border_depth(GradientDirectionMode mode, double depth)
 {
+    return mode == GRADIENT_DIRECTION_OUTSIDE_IN ? 1 - depth : depth;
+}
+
+static double mangetsu_gradient_position(const MangetsuGradientLayer *layer,
+                                         double x, double y, double depth)
+{
+    if (layer->direction_mode != GRADIENT_DIRECTION_ANGLE)
+        return oriented_border_depth(layer->direction_mode, depth);
+
     if (layer->coordinate_mode != MANGETSU_GRADIENT_ATTACHED ||
             !layer->rect.valid || layer->rect.x1 <= layer->rect.x0 ||
             layer->rect.y1 <= layer->rect.y0)
@@ -445,19 +454,34 @@ bool ass_mangetsu_positioned_gradient_sample_color(
     return true;
 }
 
+bool ass_mangetsu_border_positioned_sample_color(
+    const MangetsuGradientLayer *layer, double x, double y, double depth, uint32_t *color)
+{
+    if (layer->direction_mode == GRADIENT_DIRECTION_ANGLE)
+        return ass_mangetsu_positioned_gradient_sample_color(layer, x, y, color);
+
+    const MangetsuGradientPositionedRect *rect = &layer->positioned_rect;
+    if (depth < 0 || !rect->valid || x < rect->left || x > rect->right ||
+            y < rect->top || y > rect->bottom)
+        return false;
+    *color = mangetsu_gradient_sample_color_at(layer,
+        oriented_border_depth(layer->direction_mode, depth));
+    return true;
+}
+
 uint32_t ass_mangetsu_gradient_sample_color(const MangetsuGradientLayer *layer,
-                                            double x, double y)
+                                            double x, double y, double depth)
 {
     if (!layer || !layer->active || layer->n_stops <= 0)
         return 0;
 
     if (layer->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT) {
         uint32_t color = 0;
-        return ass_mangetsu_positioned_gradient_sample_color(layer, x, y,
-                                                              &color) ? color : 0;
+        return ass_mangetsu_border_positioned_sample_color(layer, x, y, depth,
+                                                             &color) ? color : 0;
     }
 
-    double t = mangetsu_gradient_position(layer, x, y);
+    double t = mangetsu_gradient_position(layer, x, y, depth);
     return mangetsu_gradient_sample_color_at(layer, t);
 }
 
@@ -483,12 +507,12 @@ static uint8_t mangetsu_gradient_sample_alpha_at(
 }
 
 uint8_t ass_mangetsu_gradient_sample_alpha(const MangetsuGradientLayer *layer,
-                                           double x, double y)
+                                           double x, double y, double depth)
 {
     if (!layer || !layer->active || layer->n_stops <= 0)
         return 0;
     return mangetsu_gradient_sample_alpha_at(layer,
-                                            mangetsu_gradient_position(layer, x, y));
+                                            mangetsu_gradient_position(layer, x, y, depth));
 }
 
 bool ass_mangetsu_positioned_gradient_sample_alpha(
@@ -566,9 +590,14 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
         if (!i)
             sampler->source = prepare_slide_endpoint(&slide->source, bounds, mapping);
         const bool explicit_direction = slide->direction.set;
-        double angle = explicit_direction ? slide->direction.angle :
-            slide->target.active && slide->target.coordinate_mode != MANGETSU_GRADIENT_VECTOR ?
-            slide->target.angle : slide->source.angle;
+        const MangetsuGradientLayer *orientation = slide->target.active &&
+            slide->target.coordinate_mode != MANGETSU_GRADIENT_VECTOR ?
+            &slide->target : &slide->source;
+        step->direction_mode = explicit_direction ? slide->direction.mode :
+                               orientation->direction_mode;
+        if (step->direction_mode != GRADIENT_DIRECTION_ANGLE)
+            continue;
+        double angle = explicit_direction ? slide->direction.angle : orientation->angle;
         double radians = angle * MANGETSU_GRADIENT_PI / 180.0;
         const bool use_target_axis = !explicit_direction && step->target.field.valid;
         step->dx = use_target_axis ? step->target.field.dx : cos(radians);
@@ -589,6 +618,14 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
     slide = layer->slide;
     for (int i = sampler->count - 1; i >= 0; i--, slide = slide->source.slide) {
         MangetsuGradientSlideStep *step = &sampler->steps[i];
+        if (step->direction_mode != GRADIENT_DIRECTION_ANGLE) {
+            step->progress = slide->progress;
+            /* Use the vertical script-to-frame scale for the scalar band
+             * width. The local ring thickness comes from the two masks. */
+            step->width = scale_y > 1 && slide->width > DBL_MAX / scale_y ?
+                DBL_MAX : slide->width * scale_y;
+            continue;
+        }
         double low = INFINITY, high = -INFINITY;
         include_slide_projection(source, step->dx, step->dy, &low, &high);
         bool uses_attached = source == &attached;
@@ -623,7 +660,7 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
 
 static uint32_t sample_slide_endpoint(const MangetsuGradientSlideEndpoint *endpoint,
                                       double x, double y, int32_t uf, int32_t vf,
-                                      uint32_t fallback, bool alpha)
+                                      uint32_t fallback, bool alpha, double depth)
 {
     const MangetsuGradientLayer *paint = endpoint->paint;
     if (!paint->active)
@@ -644,8 +681,11 @@ static uint32_t sample_slide_endpoint(const MangetsuGradientSlideEndpoint *endpo
             (!rect->valid || x < rect->left || x > rect->right ||
              y < rect->top || y > rect->bottom))
         return fallback;
-    double t = rect->valid ?
-        clamp01((mangetsu_project(x, y, rect->dx, rect->dy) -
+    if (depth < 0 && paint->direction_mode != GRADIENT_DIRECTION_ANGLE)
+        return fallback;
+    double t = paint->direction_mode != GRADIENT_DIRECTION_ANGLE ?
+        oriented_border_depth(paint->direction_mode, depth) :
+        rect->valid ? clamp01((mangetsu_project(x, y, rect->dx, rect->dy) -
                  rect->projection_min) * rect->inverse_projection_span) : 0.0;
     if (!isfinite(t))
         return paint->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT ?
@@ -654,19 +694,33 @@ static uint32_t sample_slide_endpoint(const MangetsuGradientSlideEndpoint *endpo
                    mangetsu_gradient_sample_color_at(paint, t);
 }
 
+static inline double slide_distance(const MangetsuGradientSlideStep *step,
+                                    double x, double y, GradientBorderSample border)
+{
+    if (step->direction_mode == GRADIENT_DIRECTION_ANGLE)
+        return step->leading_edge - mangetsu_project(x, y, step->dx, step->dy);
+    if (border.depth < 0)
+        return step->progress * step->width;
+    double t = oriented_border_depth(step->direction_mode, border.depth);
+    if (!step->width)
+        return step->progress - t;
+    return (step->progress - t) * border.thickness + step->progress * step->width;
+}
+
 uint32_t ass_gradient_slide_sample(const MangetsuGradientSlideSampler *sampler,
                                    double x, double y, int32_t uf, int32_t vf,
-                                   uint32_t fallback, bool alpha)
+                                   uint32_t fallback, bool alpha,
+                                   GradientBorderSample border)
 {
     if (sampler->count == 1) {
         const MangetsuGradientSlideStep *step = &sampler->steps[0];
-        double distance = step->leading_edge - mangetsu_project(x, y, step->dx, step->dy);
+        double distance = slide_distance(step, x, y, border);
         if (distance <= 0)
-            return sample_slide_endpoint(&sampler->source, x, y, uf, vf, fallback, alpha);
-        uint32_t target = sample_slide_endpoint(&step->target, x, y, uf, vf, fallback, alpha);
+            return sample_slide_endpoint(&sampler->source, x, y, uf, vf, fallback, alpha, border.depth);
+        uint32_t target = sample_slide_endpoint(&step->target, x, y, uf, vf, fallback, alpha, border.depth);
         if (distance >= step->width)
             return target;
-        uint32_t source = sample_slide_endpoint(&sampler->source, x, y, uf, vf, fallback, alpha);
+        uint32_t source = sample_slide_endpoint(&sampler->source, x, y, uf, vf, fallback, alpha, border.depth);
         double weight = distance / step->width;
         return alpha ? mix_byte(source, target, weight) :
                        mix_mangetsu_color(source, target, weight);
@@ -676,7 +730,7 @@ uint32_t ass_gradient_slide_sample(const MangetsuGradientSlideSampler *sampler,
     int first = sampler->count - 1;
     for (; first >= 0; first--) {
         const MangetsuGradientSlideStep *step = &sampler->steps[first];
-        double distance = step->leading_edge - mangetsu_project(x, y, step->dx, step->dy);
+        double distance = slide_distance(step, x, y, border);
         weights[first] = distance <= 0 ? 0 :
                          distance >= step->width ? 1 : distance / step->width;
         if (weights[first] == 1)
@@ -684,12 +738,12 @@ uint32_t ass_gradient_slide_sample(const MangetsuGradientSlideSampler *sampler,
     }
     const MangetsuGradientSlideEndpoint *start = first < 0 ? &sampler->source :
         &sampler->steps[first].target;
-    uint32_t value = sample_slide_endpoint(start, x, y, uf, vf, fallback, alpha);
+    uint32_t value = sample_slide_endpoint(start, x, y, uf, vf, fallback, alpha, border.depth);
     for (int i = first + 1; i < sampler->count; i++) {
         if (!weights[i])
             continue;
         uint32_t target = sample_slide_endpoint(
-            &sampler->steps[i].target, x, y, uf, vf, fallback, alpha);
+            &sampler->steps[i].target, x, y, uf, vf, fallback, alpha, border.depth);
         value = alpha ? mix_byte(value, target, weights[i]) :
                         mix_mangetsu_color(value, target, weights[i]);
     }

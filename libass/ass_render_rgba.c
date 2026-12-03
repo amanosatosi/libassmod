@@ -826,7 +826,8 @@ static uint8_t positioned_alpha_opacity(const PositionedAlphaMask *mask,
                                         int x, int y)
 {
     if (slide)
-        return 255 - ass_gradient_slide_sample(slide, x + 0.5, y + 0.5, 0, 0, 0, true);
+        return 255 - ass_gradient_slide_sample(slide, x + 0.5, y + 0.5, 0, 0, 0, true,
+                                              (GradientBorderSample) {.depth = -1});
     uint8_t alpha;
     return ass_mangetsu_positioned_gradient_sample_alpha(&mask->gradient,
         x + 0.5, y + 0.5, &alpha) ? 255 - alpha : 255;

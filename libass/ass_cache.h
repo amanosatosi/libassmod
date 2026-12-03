@@ -35,6 +35,7 @@ typedef uint64_t ass_hashcode;
 typedef struct {
     Bitmap bm, bm_o, bm_s;
     Bitmap bm_border[ASS_BORDER_LAYERS_MAX - 1];
+    BorderDepthMap *border_depth;
 } CompositeHashValue;
 
 typedef struct {

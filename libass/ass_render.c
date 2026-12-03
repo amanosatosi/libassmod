@@ -44,6 +44,20 @@
 #include "ass_vertical.h"
 
 size_t ass_bitmap_construct(void *key, void *value, void *priv);
+static size_t cache_border_depth(CompositeHashValue *value, const Bitmap *inner,
+                                 const Bitmap *outer, ASS_Rect bounds, int layer,
+                                 BorderDepthScratch *scratch)
+{
+    BorderDepthMap *map = ass_border_depth_map(inner, outer, bounds, scratch);
+    if (!map)
+        return 0;
+    map->layer = layer;
+    map->next = value->border_depth;
+    value->border_depth = map;
+    return sizeof(*map) + (size_t) (bounds.x_max - bounds.x_min) *
+        (bounds.y_max - bounds.y_min) * sizeof(*map->pixels);
+}
+
 size_t ass_composite_construct(void *key, void *value, void *priv);
 static bool build_rnd_bitmaps(RenderContext *state, GlyphInfo *info,
                               OutlineHashValue *outline_src,
@@ -771,6 +785,23 @@ static inline bool polka_hit(int x, int y, int period, int row_period,
            (int64_t) radius * radius;
 }
 
+static inline GradientBorderSample sample_border_depth(const BorderDepthMap *map,
+                                                        int x, int y)
+{
+    if (!map)
+        return (GradientBorderSample) {.depth = -1};
+    ASS_Rect bounds = map->bounds;
+    int in_x = FFMINMAX(x, bounds.x_min, bounds.x_max - 1);
+    int in_y = FFMINMAX(y, bounds.y_min, bounds.y_max - 1);
+    size_t row = (size_t) (in_y - bounds.y_min) * (bounds.x_max - bounds.x_min);
+    BorderDepthPixel pixel = map->pixels[row + (in_x - bounds.x_min)];
+    // Blur extends past the geometric bounds with the outer endpoint color.
+    return (GradientBorderSample) {
+        in_x != x || in_y != y ? 1 : pixel.depth * (1.0 / 65535),
+        pixel.thickness * 0.25,
+    };
+}
+
 static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
                                          CombinedBitmapInfo *info,
                                          const uint8_t *mask, int w, int h,
@@ -871,7 +902,10 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
         mangetsu = layer < MANGETSU_GRADIENT_LAYERS ?
             &info->mangetsu_gradient.layer[layer] : NULL;
     }
+    const BorderDepthMap *depth_map = info->active_border_depth;
     bool use_mangetsu = mangetsu && mangetsu->active &&
+        (mangetsu->slide || mangetsu->direction_mode == GRADIENT_DIRECTION_ANGLE ||
+         depth_map) &&
         ((mangetsu->coordinate_mode == MANGETSU_GRADIENT_ATTACHED &&
           mangetsu->rect.valid) ||
          mangetsu->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT);
@@ -880,7 +914,14 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
         alpha_layer < MANGETSU_GRADIENT_LAYERS ?
             &info->mangetsu_gradient.alpha[alpha_layer] : NULL;
     bool use_mangetsu_alpha = mangetsu_alpha &&
-        mangetsu_alpha->active && mangetsu_alpha->rect.valid;
+        mangetsu_alpha->active && mangetsu_alpha->rect.valid &&
+        (mangetsu_alpha->slide ||
+         mangetsu_alpha->direction_mode == GRADIENT_DIRECTION_ANGLE || depth_map);
+    if (!(use_mangetsu && mangetsu->needs_border_depth) &&
+            !(use_mangetsu_alpha && mangetsu_alpha->needs_border_depth))
+        depth_map = NULL;
+    int depth_x = depth_map ? dst_x - info->x : 0;
+    int depth_y = depth_map ? dst_y - info->y : 0;
     bool slide_color = use_mangetsu && mangetsu->slide;
     bool slide_alpha = use_mangetsu_alpha && mangetsu_alpha->slide;
     MangetsuGradientSlideSampler color_slide, alpha_slide;
@@ -1110,19 +1151,21 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
                 int64_t num_u = ((int64_t) (src_x + x)) << 16;
                 uf = (int32_t) (num_u / denom_w);
             }
+            GradientBorderSample border =
+                sample_border_depth(depth_map, depth_x + x, depth_y + y);
             uint32_t color;
             if (slide_color) {
                 color = ass_gradient_slide_sample(&color_slide, dst_x + x + 0.5,
-                                                   dst_y + y + 0.5, uf, vf, base_color, false);
+                                                   dst_y + y + 0.5, uf, vf, base_color, false, border);
             } else if (use_mangetsu && mangetsu->coordinate_mode ==
                     MANGETSU_GRADIENT_POSITIONED_RECT) {
                 /* Pixel centres are tested in final frame coordinates. */
-                if (!ass_mangetsu_positioned_gradient_sample_color(
-                        mangetsu, dst_x + x + 0.5, dst_y + y + 0.5, &color))
+                if (!ass_mangetsu_border_positioned_sample_color(
+                        mangetsu, dst_x + x + 0.5, dst_y + y + 0.5, border.depth, &color))
                     color = base_color;
             } else if (use_mangetsu) {
                 color = ass_mangetsu_gradient_sample_color(
-                    mangetsu, dst_x + x + 0.5, dst_y + y + 0.5);
+                    mangetsu, dst_x + x + 0.5, dst_y + y + 0.5, border.depth);
             } else {
                 color = vals->color_enabled ?
                     ass_gradient_sample_color_fixed(vals, uf, vf) : base_color;
@@ -1133,11 +1176,11 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
                 color = (dot_color & 0xFFFFFF00u) | _a(color);
             uint8_t alpha = slide_alpha ?
                 ass_gradient_slide_sample(&alpha_slide, dst_x + x + 0.5,
-                                          dst_y + y + 0.5, uf, vf, base_alpha, true) :
+                                          dst_y + y + 0.5, uf, vf, base_alpha, true, border) :
                 use_mangetsu_alpha ?
                 ass_mangetsu_gradient_sample_alpha(mangetsu_alpha,
                                                    dst_x + x + 0.5,
-                                                   dst_y + y + 0.5) :
+                                                   dst_y + y + 0.5, border.depth) :
                 (vals->alpha_enabled ?
                     ass_gradient_sample_alpha_fixed(vals, uf, vf) :
                     base_alpha);
@@ -2047,6 +2090,17 @@ static ASS_Image **render_border_layer(RenderContext *state,
             (info->effect_timing <= 0))
         return tail;
 
+    if (rgba_tail && (info->filter.border_depth & (1u << layer))) {
+        const CompositeHashValue *image = info->image ? info->image : info->temp_image;
+        for (const BorderDepthMap *map = image ? image->border_depth : NULL;
+                map; map = map->next) {
+            if (map->layer == layer) {
+                info->active_border_depth = map;
+                break;
+            }
+        }
+    }
+
     if (layer == 0) {
         MangetsuGradientLayer saved_mangetsu = info->mangetsu_gradient.layer[2];
         MangetsuGradientLayer saved_mangetsu_alpha =
@@ -2057,6 +2111,7 @@ static ASS_Image **render_border_layer(RenderContext *state,
         tail = render_karaoke_border_paint(state, info, bm, info->c[2], tail, rgba_tail);
         info->mangetsu_gradient.layer[2] = saved_mangetsu;
         info->mangetsu_gradient.alpha[2] = saved_mangetsu_alpha;
+        info->active_border_depth = NULL;
         return tail;
     }
 
@@ -2103,6 +2158,7 @@ static ASS_Image **render_border_layer(RenderContext *state,
     info->mangetsu_gradient.layer[2] = saved_mangetsu;
     info->mangetsu_gradient.alpha[2] = saved_mangetsu_alpha;
     info->image_fill.layer[2] = saved_image;
+    info->active_border_depth = NULL;
     return tail;
 }
 
@@ -4319,6 +4375,7 @@ static void free_temporary_composite(CompositeHashValue *image)
     ass_free_bitmap(&image->bm);
     ass_free_bitmap(&image->bm_o);
     ass_free_bitmap(&image->bm_s);
+    ass_free_border_depth_maps(image->border_depth);
     for (int j = 0; j < ASS_BORDER_LAYERS_MAX - 1; j++)
         ass_free_bitmap(&image->bm_border[j]);
 }
@@ -9788,6 +9845,7 @@ static void collect_mangetsu_gradient_debug_for_layer(
             segment->coordinate_mode = layer->coordinate_mode;
             segment->segment_id = layer->segment_id;
             segment->angle = layer->angle;
+            segment->direction_mode = layer->direction_mode;
             segment->n_stops = layer->n_stops;
             segment->script_x1 = layer->script_x1;
             segment->script_y1 = layer->script_y1;
@@ -9956,6 +10014,21 @@ static bool curved_karaoke_wipe(RenderContext *state, GlyphInfo *info,
     return true;
 }
 
+static unsigned glyph_border_depth_mask(const GlyphInfo *info, int flags)
+{
+    if (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_BORDER_STYLE_3))
+        return 0;
+    unsigned mask = info->secondary_outline.type == KARAOKE_OUTLINE_GRADIENT &&
+        info->secondary_outline.gradient.needs_border_depth;
+    const MangetsuGradientState *gradient = &info->mangetsu_gradient;
+    int layers = flags & FILTER_MULTI_BORDER ? ASS_BORDER_LAYERS_MAX : 1;
+    for (int i = 0; i < layers; i++)
+        if (gradient->border[i].needs_border_depth ||
+                gradient->border_alpha[i].needs_border_depth)
+            mask |= 1u << i;
+    return mask;
+}
+
 static void render_glyph_list_to_bitmaps(RenderContext *state,
                                          GlyphInfo *glyphs, int length,
                                          unsigned *nb_bitmaps,
@@ -10075,6 +10148,8 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
 
                 FilterDesc *filter = &current_info->filter;
                 filter->flags = flags;
+                filter->border_depth = glyph_border_depth_mask(info, flags);
+                current_info->active_border_depth = NULL;
                 filter->be = info->be;
 
                 int32_t shadow_mask_x, shadow_mask_y;
@@ -10320,6 +10395,7 @@ static bool append_decoration_bitmap_info(RenderContext *state,
     current_info->furi_base_end = deco.furi_base_end;
     current_info->leftmost_x = leftmost_x;
     current_info->filter.flags = flags;
+    current_info->filter.border_depth = glyph_border_depth_mask(&deco, flags);
     current_info->filter.be = deco.be;
 
     int32_t shadow_mask_x, shadow_mask_y;
@@ -10644,6 +10720,14 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
     rectangle_reset(&rect_l);
     rectangle_reset(&rect_o_l);
 
+    unsigned depth_mask = k->filter.border_depth;
+    ASS_Rect depth_bounds[ASS_BORDER_LAYERS_MAX];
+    if (depth_mask)
+        for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX; layer++)
+            rectangle_reset(&depth_bounds[layer]);
+    size_t depth_size = 0;
+    BorderDepthScratch depth_scratch = {0};
+
     size_t n_bm = 0;
     size_t n_bm_o[ASS_BORDER_LAYERS_MAX] = {0};
     BitmapRef *last = NULL;
@@ -10668,6 +10752,8 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
                 continue;
             ASS_Vector pos_o = bitmap_ref_border_pos(ref, layer);
             rectangle_combine(&rect_o, bm_o, pos_o);
+            if (depth_mask & (1u << layer))
+                rectangle_combine(&depth_bounds[layer], bm_o, pos_o);
             int32_t lw = bm_o->logical_w > 0 ? bm_o->logical_w : bm_o->w;
             int32_t lh = bm_o->logical_h > 0 ? bm_o->logical_h : bm_o->h;
             rectangle_update(&rect_o_l,
@@ -10824,9 +10910,13 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
             covered.logical_w = rect_o_l.x_max - rect_o_l.x_min + 2 * bord;
             covered.logical_h = rect_o_l.y_max - rect_o_l.y_min + 2 * bord;
             bitmap_max_into(&covered, &v->bm);
-            for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX; layer++)
-                ring_subtract_covered(composite_border_bitmap(v, layer),
-                                      &covered);
+            for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX; layer++) {
+                Bitmap *ring = composite_border_bitmap(v, layer);
+                if ((depth_mask & (1u << layer)) && ring->buffer)
+                    depth_size += cache_border_depth(v, &covered, ring,
+                        depth_bounds[layer], layer, &depth_scratch);
+                ring_subtract_covered(ring, &covered);
+            }
             ass_free_bitmap(&covered);
         }
         ass_synth_blur(&render_priv->engine, &v->bm_s,
@@ -10847,6 +10937,9 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
                                r2y : restore_blur(blur_y));
         }
     } else {
+        if (depth_mask & 1)
+            depth_size = cache_border_depth(v, &v->bm, &v->bm_o,
+                depth_bounds[0], 0, &depth_scratch);
         if (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_BORDER_STYLE_3))
             ass_synth_blur(&render_priv->engine, &v->bm, k->filter.be, r2x, r2y);
         ass_synth_blur(&render_priv->engine, &v->bm_o, k->filter.be, r2x, r2y);
@@ -10884,7 +10977,9 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
             !(flags & FILTER_FILL_IN_BORDER))
         ass_fix_outline(&v->bm, &v->bm_o);
 
-    return sizeof(CompositeHashKey) + sizeof(CompositeHashValue) +
+    if (depth_scratch.data)
+        free(depth_scratch.data);
+    return sizeof(CompositeHashKey) + sizeof(CompositeHashValue) + depth_size +
         k->bitmap_count * sizeof(BitmapRef) +
         bitmap_size(&v->bm) + bitmap_size(&v->bm_o) + bitmap_size(&v->bm_s) +
         bitmap_size(&v->bm_border[0]) + bitmap_size(&v->bm_border[1]) +
@@ -11533,6 +11628,7 @@ static ASS_Image **append_bs4_bitmap(RenderContext *state, Bitmap *bitmap,
 static ASS_Image **append_painted_bs4_bitmap(RenderContext *state, Bitmap *bitmap,
                                             ASS_Vector pos, const GlyphInfo *glyph,
                                             int border, unsigned type,
+                                            const BorderDepthMap *depth,
                                             ASS_Image **tail,
                                             ASS_ImageRGBA ***rgba_tail)
 {
@@ -11558,6 +11654,7 @@ static ASS_Image **append_painted_bs4_bitmap(RenderContext *state, Bitmap *bitma
     GradientRect rect = {0};
     paint.x = pos.x;
     paint.y = pos.y;
+    paint.active_border_depth = depth;
     update_mangetsu_rect_from_bitmap(&rect, &paint, bitmap);
     paint.mangetsu_gradient.layer[3].rect = rect;
     paint.mangetsu_gradient.alpha[3].rect = rect;
@@ -11664,6 +11761,7 @@ static void add_background(RenderContext *state, EventImages *event_images,
 
     BoxBorderRenderLayer layers[ASS_BORDER_LAYERS_MAX];
     int n_layers = collect_box_border_render_layers(state, glyph, layers);
+    BorderDepthScratch depth_scratch = {0};
     for (int i = n_layers - 1; i >= 0; i--) {
         const BoxBorderRenderLayer *layer = &layers[i];
         double outer_x = layer->outer_x * scale_x / par;
@@ -11723,12 +11821,30 @@ static void add_background(RenderContext *state, EventImages *event_images,
                 .stride = outer->w,
                 .buffer = mask,
             };
+            BorderDepthMap *depth = NULL;
+            int paint_layer = layer->paint_layer;
+            if (rgba_tail && (box->color[paint_layer].needs_border_depth ||
+                              box->alpha[paint_layer].needs_border_depth)) {
+                Bitmap local_inner = {0};
+                if (inner) {
+                    local_inner = *inner;
+                    local_inner.left += inner_pos.x - outer_pos.x;
+                    local_inner.top += inner_pos.y - outer_pos.y;
+                }
+                ASS_Rect bounds = {0};
+                rectangle_reset(&bounds);
+                rectangle_combine(&bounds, outer, (ASS_Vector) {0});
+                depth = ass_border_depth_map(&local_inner, outer, bounds, &depth_scratch);
+            }
             box_tail = append_painted_bs4_bitmap(state, &ring, outer_pos, glyph,
-                         layer->paint_layer, IMAGE_TYPE_OUTLINE, box_tail, rgba_tail);
+                         paint_layer, IMAGE_TYPE_OUTLINE, depth, box_tail, rgba_tail);
+            ass_free_border_depth_maps(depth);
         }
         ass_aligned_free_tagged(mask, ASS_ALIGNED_ALLOC_BS4_MASK, outer);
     }
 
+    if (depth_scratch.data)
+        free(depth_scratch.data);
     double fill_matrix[3][3];
     ASS_Vector fill_pos;
     Bitmap *fill = NULL;
@@ -11742,7 +11858,7 @@ static void add_background(RenderContext *state, EventImages *event_images,
                        fill_matrix) &&
         bs4_get_bitmap(state, fill_matrix, &fill_shape, &fill_pos, &fill)) {
         box_tail = append_painted_bs4_bitmap(state, fill, fill_pos, glyph, -1,
-                                     IMAGE_TYPE_SHADOW, box_tail, rgba_tail);
+                                     IMAGE_TYPE_SHADOW, NULL, box_tail, rgba_tail);
     }
 
     /* render_text() already clipped text, so only clip the new box images. */

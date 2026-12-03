@@ -88,8 +88,15 @@ typedef struct {
     double inverse_projection_span;
 } MangetsuGradientPositionedRect;
 
+typedef enum {
+    GRADIENT_DIRECTION_ANGLE,
+    GRADIENT_DIRECTION_INSIDE_OUT,
+    GRADIENT_DIRECTION_OUTSIDE_IN,
+} GradientDirectionMode;
+
 typedef struct {
     double angle;
+    GradientDirectionMode mode;
     bool set;
 } GradientSlideDirection;
 
@@ -97,6 +104,8 @@ typedef struct mangetsu_gradient_slide MangetsuGradientSlide;
 
 typedef struct {
     bool active;
+    bool needs_border_depth;
+    uint8_t direction_mode; // GradientDirectionMode
     MangetsuGradientType type;
     MangetsuGradientCoordinateMode coordinate_mode;
     int segment_id;
@@ -134,6 +143,8 @@ typedef struct {
 typedef struct {
     MangetsuGradientSlideEndpoint target;
     double dx, dy, leading_edge, width;
+    double progress;
+    GradientDirectionMode direction_mode;
 } MangetsuGradientSlideStep;
 
 typedef struct {
@@ -142,6 +153,10 @@ typedef struct {
     MangetsuGradientSlideStep steps[MANGETSU_GRADIENT_SLIDE_MAX_DEPTH];
 } MangetsuGradientSlideSampler;
 
+typedef struct {
+    double depth, thickness;
+} GradientBorderSample;
+
 void ass_gradient_slide_unref(MangetsuGradientSlide *slide);
 void ass_gradient_slides_clear(MangetsuGradientSlide **list);
 void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
@@ -149,7 +164,8 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
                                GradientRect bounds, GradientScriptMapping mapping);
 uint32_t ass_gradient_slide_sample(const MangetsuGradientSlideSampler *sampler,
                                    double x, double y, int32_t uf, int32_t vf,
-                                   uint32_t fallback, bool alpha);
+                                   uint32_t fallback, bool alpha,
+                                   GradientBorderSample border);
 
 typedef struct {
     MangetsuGradientLayer layer[MANGETSU_GRADIENT_LAYERS];
@@ -164,6 +180,7 @@ typedef struct {
     int layer;
     MangetsuGradientType type;
     MangetsuGradientCoordinateMode coordinate_mode;
+    GradientDirectionMode direction_mode;
     int segment_id;
     double angle;
     int n_stops;
@@ -211,14 +228,17 @@ bool ass_mangetsu_gradient_layer_equal(const MangetsuGradientLayer *a,
 bool ass_mangetsu_gradient_state_equal(const MangetsuGradientState *a,
                                        const MangetsuGradientState *b);
 uint32_t ass_mangetsu_gradient_sample_color(const MangetsuGradientLayer *layer,
-                                            double x, double y);
+                                            double x, double y, double depth);
 uint8_t ass_mangetsu_gradient_sample_alpha(const MangetsuGradientLayer *layer,
-                                           double x, double y);
+                                           double x, double y, double depth);
 void ass_mangetsu_gradient_prepare_positioned(MangetsuGradientLayer *layer,
                                               double x1, double y1,
                                               double x2, double y2);
 bool ass_mangetsu_positioned_gradient_sample_color(
     const MangetsuGradientLayer *layer, double x, double y, uint32_t *color);
+bool ass_mangetsu_border_positioned_sample_color(
+    const MangetsuGradientLayer *layer, double x, double y, double depth,
+    uint32_t *color);
 
 bool ass_mangetsu_positioned_gradient_sample_alpha(
     const MangetsuGradientLayer *layer, double x, double y, uint8_t *alpha);
