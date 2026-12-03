@@ -144,7 +144,6 @@ typedef struct {
 typedef struct {
     MangetsuGradientSlideEndpoint target;
     double dx, dy, leading_edge, width;
-    double progress;
     GradientDirectionMode direction_mode;
 } MangetsuGradientSlideStep;
 
@@ -165,8 +164,11 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
                                GradientRect bounds, GradientScriptMapping mapping);
 uint32_t ass_gradient_slide_sample(const MangetsuGradientSlideSampler *sampler,
                                    double x, double y, int32_t uf, int32_t vf,
-                                   uint32_t fallback, bool alpha,
-                                   GradientBorderSample border);
+                                   uint32_t fallback, bool alpha);
+uint32_t ass_gradient_slide_sample_border(const MangetsuGradientSlideSampler *sampler,
+                                          double x, double y, int32_t uf, int32_t vf,
+                                          uint32_t fallback, bool alpha,
+                                          GradientBorderSample border);
 
 typedef struct {
     MangetsuGradientLayer layer[MANGETSU_GRADIENT_LAYERS];
@@ -228,18 +230,25 @@ bool ass_mangetsu_gradient_layer_equal(const MangetsuGradientLayer *a,
                                        const MangetsuGradientLayer *b);
 bool ass_mangetsu_gradient_state_equal(const MangetsuGradientState *a,
                                        const MangetsuGradientState *b);
+typedef struct {
+    double dx, dy, low, span;
+} GradientProjection;
+
+GradientProjection ass_gradient_prepare_attached(const MangetsuGradientLayer *layer);
 uint32_t ass_mangetsu_gradient_sample_color(const MangetsuGradientLayer *layer,
-                                            double x, double y, double depth);
+                                           const GradientProjection *projection,
+                                           double x, double y);
 uint8_t ass_mangetsu_gradient_sample_alpha(const MangetsuGradientLayer *layer,
-                                           double x, double y, double depth);
+                                          const GradientProjection *projection,
+                                          double x, double y);
+uint32_t ass_mangetsu_gradient_sample_depth(const MangetsuGradientLayer *layer,
+                                           double x, double y, double depth,
+                                           uint32_t fallback, bool alpha);
 void ass_mangetsu_gradient_prepare_positioned(MangetsuGradientLayer *layer,
                                               double x1, double y1,
                                               double x2, double y2);
 bool ass_mangetsu_positioned_gradient_sample_color(
     const MangetsuGradientLayer *layer, double x, double y, uint32_t *color);
-bool ass_mangetsu_border_positioned_sample_color(
-    const MangetsuGradientLayer *layer, double x, double y, double depth,
-    uint32_t *color);
 
 bool ass_mangetsu_positioned_gradient_sample_alpha(
     const MangetsuGradientLayer *layer, double x, double y, uint8_t *alpha);

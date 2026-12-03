@@ -106,7 +106,8 @@ It keeps the ring's existing antialiasing and compositing. Blur samples beyond
 the geometric edge retain that edge's endpoint paint. Thin or heavily
 foreshortened rings may show only part of the ramp at pixel resolution.
 Zero-width rings contribute no gradient surface. BS3 opaque boxes use their
-existing background paint. Ordinary transforms blend the sampled paints
+existing background paint. If a contour field cannot be allocated or exceeds
+the 16-megapixel raster limit, the affected paint falls back to its solid value. Ordinary transforms blend the sampled paints
 when switching between an angle and a contour direction, or between
 `iso` and `osi`. Same-direction transforms retain stop interpolation.
 

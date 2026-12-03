@@ -50,8 +50,14 @@ typedef struct border_depth_map {
 typedef struct {
     void *data;
     size_t size;
+    unsigned inner_slot;
 } BorderDepthScratch;
 
+/* A reused inner boundary must be the previous outer mask, with the same bounds. */
+bool ass_border_depth_begin(const Bitmap *inner, ASS_Rect bounds,
+                             BorderDepthScratch *scratch, bool reuse_inner);
+BorderDepthMap *ass_border_depth_end(const Bitmap *outer, ASS_Rect bounds,
+                                    BorderDepthScratch *scratch);
 BorderDepthMap *ass_border_depth_map(const Bitmap *inner, const Bitmap *outer,
                                     ASS_Rect bounds, BorderDepthScratch *scratch);
 void ass_free_border_depth_maps(BorderDepthMap *map);

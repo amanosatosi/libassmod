@@ -1692,12 +1692,43 @@ static bool border_depth_visual(ASS_Library *lib, ASS_Renderer *renderer, const 
     return fclose(file) == 0 && ok;
 }
 
+static bool box_depth_clip(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    const char *paint = BOX "\\4c&H202020&\\boxr18\\bbs18\\bbgrd(iso," BORDER_STOPS ")";
+    const int type = IMAGE_TYPE_OUTLINE;
+    Frame full = {0}, clipped = {0};
+    char text[512];
+    snprintf(text, sizeof(text), "{%s}BOX", paint);
+    bool ok = render(lib, renderer, text, 0, &full);
+    int x = 0;
+    if (ok) {
+        while (x < W && pixel(&full, type, x, 180)[3] < 250)
+            x++;
+        ok = x + 8 < W;
+    }
+    if (ok) {
+        // Keep only a strip of the outward ring, wholly outside the inner box.
+        snprintf(text, sizeof(text), "{%s\\clip(%d,176,%d,184)}BOX", paint, x + 4, x + 8);
+        ok = render(lib, renderer, text, 0, &clipped);
+        if (ok) {
+            const uint8_t *expected = pixel(&full, type, x + 6, 180);
+            ok = expected[0] > 30 && expected[2] > 30 &&
+                !memcmp(expected, pixel(&clipped, type, x + 6, 180), 4) &&
+                !pixel(&clipped, type, x + 3, 180)[3];
+        }
+    }
+    release(&full);
+    release(&clipped);
+    return check(ok, "BS4 contour depth survives a clip that hides the inner box");
+}
+
 static bool border_depth(ASS_Library *lib, ASS_Renderer *renderer)
 {
     bool ok = border_depth_pixels(lib, renderer);
     ok &= border_depth_slides(lib, renderer);
     ok &= border_depth_animation(lib, renderer);
     ok &= border_depth_sources(lib, renderer);
+    ok &= box_depth_clip(lib, renderer);
     const char *geometry[] = {
         "\\xbord20\\ybord10", "\\bord13\\frz25\\fscx120\\fscy75",
         "\\bord14\\frx20\\fry-25\\fax0.1",

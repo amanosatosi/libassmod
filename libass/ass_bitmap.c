@@ -142,69 +142,97 @@ static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
     for (int y = 0; y < h; y++)
         border_distance_line(vertical + (size_t) y * w, 1, w, sites);
 
-    for (size_t i = 0, count = (size_t) w * h; i < count; i++)
-        dist[i] = fminf(dist[i], vertical[i]);
+    // The sign records which side of the boundary contains the pixel centre.
+    size_t i = 0;
+    for (int y = bounds.y_min; y < bounds.y_max; y++) {
+        for (int x = bounds.x_min; x < bounds.x_max; x++, i++) {
+            float distance = FFMIN(dist[i], vertical[i]);
+            dist[i] = border_coverage(mask, x, y) >= 128 ? -distance : distance;
+        }
+    }
 }
 
-BorderDepthMap *ass_border_depth_map(const Bitmap *inner, const Bitmap *outer,
-                                    ASS_Rect bounds, BorderDepthScratch *scratch)
+bool ass_border_depth_begin(const Bitmap *inner, ASS_Rect bounds,
+                             BorderDepthScratch *scratch, bool reuse_inner)
 {
-    if (!outer->buffer)
-        return NULL;
     int64_t w = (int64_t) bounds.x_max - bounds.x_min;
     int64_t h = (int64_t) bounds.y_max - bounds.y_min;
     // Bound optional scratch space even for off-frame drawings.
     if (w <= 0 || h <= 0 || w > (16 * 1024 * 1024) / h ||
             bounds.x_min == INT32_MIN || bounds.y_min == INT32_MIN)
-        return NULL;
+        return false;
+    if (reuse_inner) {
+        // Ring subtraction leaves the cumulative outer silhouette as the
+        // next ring's inner silhouette. Swap roles without copying the field.
+        scratch->inner_slot ^= 1;
+        return true;
+    }
     size_t count = (size_t) (w * h);
     size_t size = 3 * count * sizeof(float) +
         FFMAX(w, h) * sizeof(BorderDistanceSite);
     if (scratch->size < size) {
         void *data = realloc(scratch->data, size);
         if (!data)
-            return NULL;
+            return false;
         scratch->data = data;
         scratch->size = size;
     }
+    scratch->inner_slot = 0;
+    float *data = scratch->data;
+    border_mask_distances(inner, bounds, data, data + 2 * count,
+                          (void *) (data + 3 * count));
+    return true;
+}
+
+BorderDepthMap *ass_border_depth_end(const Bitmap *outer, ASS_Rect bounds,
+                                    BorderDepthScratch *scratch)
+{
+    if (!outer->buffer)
+        return NULL;
+    size_t count = (size_t) (bounds.x_max - bounds.x_min) *
+        (bounds.y_max - bounds.y_min);
     BorderDepthMap *map = malloc(sizeof(*map) + count * sizeof(*map->pixels));
     if (!map)
         return NULL;
     map->next = NULL;
     map->bounds = bounds;
     map->layer = 0;
-    float *di = scratch->data, *dout = di + count, *vertical = dout + count;
-    BorderDistanceSite *sites = (void *) (vertical + count);
-    border_mask_distances(inner, bounds, di, vertical, sites);
-    border_mask_distances(outer, bounds, dout, vertical, sites);
 
-    size_t i = 0;
-    for (int y = bounds.y_min; y < bounds.y_max; y++) {
-        for (int x = bounds.x_min; x < bounds.x_max; x++, i++) {
-            unsigned ci = border_coverage(inner, x, y);
-            unsigned co = border_coverage(outer, x, y);
-            float a = sqrtf(di[i]), b = sqrtf(dout[i]);
-            float span = a + b;
-            float depth;
-            if (ci >= 128)
-                depth = 0;
-            else if (co < 128 || !isfinite(a))
-                depth = 1;
-            else if (span > 0 && isfinite(span))
-                depth = a / span;
-            else
-                depth = 0.5f;
-            if (ci >= 128 || co < 128)
-                span = fabsf(a - b);
-            if (!isfinite(span))
-                span = 1;
-            map->pixels[i] = (BorderDepthPixel) {
-                (uint16_t) (depth * 65535 + 0.5f),
-                (uint16_t) FFMIN(65535, span * 4 + 0.5f),
-            };
-        }
+    float *data = scratch->data;
+    const float *di = data + scratch->inner_slot * count;
+    float *dout = data + (1 - scratch->inner_slot) * count;
+    border_mask_distances(outer, bounds, dout, data + 2 * count,
+                          (void *) (data + 3 * count));
+    for (size_t i = 0; i < count; i++) {
+        bool inside_inner = signbit(di[i]), inside_outer = signbit(dout[i]);
+        float a = sqrtf(fabsf(di[i])), b = sqrtf(fabsf(dout[i]));
+        float span = a + b;
+        float depth;
+        if (inside_inner)
+            depth = 0;
+        else if (!inside_outer || !isfinite(a))
+            depth = 1;
+        else if (span > 0 && isfinite(span))
+            depth = a / span;
+        else
+            depth = 0.5f;
+        if (inside_inner || !inside_outer)
+            span = fabsf(a - b);
+        if (!isfinite(span))
+            span = 1;
+        map->pixels[i] = (BorderDepthPixel) {
+            (uint16_t) (depth * 65535 + 0.5f),
+            (uint16_t) FFMIN(65535, span * 4 + 0.5f),
+        };
     }
     return map;
+}
+
+BorderDepthMap *ass_border_depth_map(const Bitmap *inner, const Bitmap *outer,
+                                    ASS_Rect bounds, BorderDepthScratch *scratch)
+{
+    return outer->buffer && ass_border_depth_begin(inner, bounds, scratch, false) ?
+        ass_border_depth_end(outer, bounds, scratch) : NULL;
 }
 
 void ass_free_border_depth_maps(BorderDepthMap *map)
