@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies and script fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config libfreetype6-dev libfribidi-dev libharfbuzz-dev libfontconfig1-dev libpng-dev fonts-noto-core fonts-noto-cjk
+          sudo apt-get install -y meson ninja-build pkg-config libfreetype6-dev libfribidi-dev libharfbuzz-dev libfontconfig1-dev libpng-dev python3-pil fonts-noto-core fonts-noto-cjk
       - name: Configure
         run: meson setup build -Dtest=enabled -Dcompare=enabled '-Dart-samples=${{ github.workspace }}/ext_art-samples' ${{ matrix.args }}
       - name: Compile regression suite
@@ -48,7 +48,9 @@ jobs:
         env:
           GRADIENT_TEST_FONT: compare/test/font1.ttf
           BORDER_GRADIENT_VISUAL: build/border-gradient-directions.ppm
-        run: build/test/gradient_surface_unit --border-depth
+        run: |
+          build/test/gradient_surface_unit --border-depth
+          /usr/bin/python3 -c 'from PIL import Image; Image.open("build/border-gradient-directions.ppm").save("build/border-gradient-directions.png")'
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -57,7 +59,7 @@ jobs:
           path: |
             build/meson-logs/testlog*
             build/meson-logs/gradient-leaks*
-            build/border-gradient-directions.ppm
+            build/border-gradient-directions.png
   slide-performance:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -97,3 +99,38 @@ jobs:
         with:
           name: gradient-slide-performance
           path: gradient-slide-performance.*
+  border-performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 576539e65ad0bb7cbed22680ec468ebc51c89317
+          path: .border-baseline
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config nasm libfreetype6-dev libfribidi-dev libharfbuzz-dev libfontconfig1-dev
+      - name: Build matching releases
+        run: |
+          for revision in before after; do
+            source=.
+            if [ "$revision" = before ]; then source=.border-baseline; fi
+            build="border-$revision"
+            meson setup "$build" "$source" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled
+            meson compile -C "$build"
+            cc -std=c99 -O2 -DMEASURE_ALLOCATIONS -I"$source/libass" test/style_extensions_bench.c \
+              "$build/libass/libass.a" $(pkg-config --libs freetype2 fribidi harfbuzz fontconfig) -lm \
+              -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$build/border-bench"
+          done
+      - name: Compare thick, stacked and animated border gradients
+        run: |
+          python3 .github/scripts/compare-gradient-slide-performance.py --border-depth \
+            ./border-before/border-bench ./border-after/border-bench \
+            test/fonts/NotoSansMyanmar-Regular.ttf compare/test/font1.ttf
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: border-gradient-performance
+          path: border-gradient-performance.*

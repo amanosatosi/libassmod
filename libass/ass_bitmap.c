@@ -50,34 +50,44 @@ static inline unsigned border_coverage(const Bitmap *mask, int x, int y)
     return mask->buffer[dy * mask->stride + dx];
 }
 
-/* Distance along a row or column to the nearest 50%-coverage crossing.
- * Interpolate between pixel centres to retain the rasterized edge phase. */
+static void border_edge_interval(float *dist, ptrdiff_t stride, int first, int end,
+                                 float left, float right)
+{
+    float middle = left == -INFINITY ? -INFINITY : (left + right) * 0.5f;
+    int i = first;
+    for (; i < end && i < middle; i++) {
+        float delta = i - left;
+        dist[i * stride] = delta * delta;
+    }
+    for (; i < end; i++) {
+        float delta = right - i;
+        dist[i * stride] = delta * delta;
+    }
+}
+
+/* Interpolate the 50%-coverage crossings along each raster line. Between
+ * crossings, the nearer endpoint gives the squared distance along the line. */
 static void border_edge_line(const Bitmap *mask, int x, int y, bool vertical,
                              int length, float *dist, ptrdiff_t stride)
 {
     int dx = !vertical, dy = vertical;
     int previous = border_coverage(mask, x - dx, y - dy);
-    float edge = -INFINITY;
+    int first = 0;
+    float left = -INFINITY;
     for (int i = 0; i < length; i++, x += dx, y += dy) {
         int coverage = border_coverage(mask, x, y);
-        if ((previous >= 128) != (coverage >= 128))
-            edge = i - 1 + (127.5f - previous) / (coverage - previous);
+        if ((previous >= 128) != (coverage >= 128)) {
+            float right = i - 1 + (127.5f - previous) / (coverage - previous);
+            border_edge_interval(dist, stride, first, i, left, right);
+            first = i;
+            left = right;
+        }
         previous = coverage;
-        float delta = i - edge;
-        dist[i * stride] = delta * delta;
     }
-    previous = border_coverage(mask, x, y);
-    edge = INFINITY;
-    for (int i = length - 1; i >= 0; i--) {
-        x -= dx;
-        y -= dy;
-        int coverage = border_coverage(mask, x, y);
-        if ((previous >= 128) != (coverage >= 128))
-            edge = i + (127.5f - coverage) / (previous - coverage);
-        previous = coverage;
-        float delta = edge - i;
-        dist[i * stride] = fminf(dist[i * stride], delta * delta);
-    }
+    int coverage = border_coverage(mask, x, y);
+    float right = (previous >= 128) != (coverage >= 128) ?
+        length - 1 + (127.5f - previous) / (coverage - previous) : INFINITY;
+    border_edge_interval(dist, stride, first, length, left, right);
 }
 
 /* Complete the squared Euclidean transform perpendicular to the crossings.

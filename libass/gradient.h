@@ -126,6 +126,7 @@ typedef struct {
 struct mangetsu_gradient_slide {
     MangetsuGradientSlide *next;
     unsigned references, depth;
+    bool crossfade;
     MangetsuGradientLayer source, target;
     double width, progress;
     GradientSlideDirection direction;

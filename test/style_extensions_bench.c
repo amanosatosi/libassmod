@@ -83,6 +83,28 @@ static const char *animated_gradient(const char *workload)
     return NULL;
 }
 
+static int border_gradient_workload(char *out, size_t size, const char *workload,
+                                    int contour)
+{
+    const char *first = contour ? "iso" : "0";
+    const char *second = contour ? "osi" : "180";
+    int stack = strcmp(workload, "border-thick") != 0;
+    int animated_size = !strcmp(workload, "border-animated");
+    if (stack && !animated_size && strcmp(workload, "border-stack"))
+        return 0;
+    return snprintf(out, size,
+        "%s\\3grd(%s,&H0000FF&,50%%,&H00FF00&,&HFF0000&)"
+        "\\3gra(%s,&H00&,&H80&)%s%s%s"
+        "\\t(0,1000,\\3grd(%s,&HFF0000&,35%%,&HFFFF00&,&HFF00FF&)"
+        "\\3gra(%s,&H60&,&H00&)%s)",
+        stack ? "\\bord12\\2bs14\\3bs16" : "\\xbord28\\ybord17",
+        first, second,
+        stack ? "\\2bgrd(" : "", stack ? second : "",
+        stack ? ",&H00FFFF&,&HFF00FF&)\\3bgrd(90,&H00FF00&,&HFF0000&)"
+                "\\3grds12\\3gras12" : "",
+        first, second, animated_size ? "\\bord28\\2bs25" : "");
+}
+
 static void quiet(int level, const char *format, va_list args, void *data)
 { (void)level; (void)format; (void)args; (void)data; }
 
@@ -105,6 +127,16 @@ int main(int argc, char **argv)
     int frames = atoi(argv[3]);
     const char *workload = argv[4];
     const char *animation = animated_gradient(workload);
+    int border_depth = !strncmp(workload, "border-", 7) &&
+        strcmp(workload, "border-karaoke");
+    char border_animation[512];
+    if (border_depth) {
+        int length = border_gradient_workload(border_animation, sizeof(border_animation),
+            workload, argc == 8 && !strcmp(argv[7], "contour"));
+        if (length <= 0 || (size_t) length >= sizeof(border_animation))
+            return 1;
+        animation = border_animation;
+    }
     int expression = !strncmp(workload, "expr-", 5);
     int literal = !strncmp(workload, "literal-", 8);
     int expression_control = expression || literal;
@@ -221,6 +253,14 @@ int main(int argc, char **argv)
                 if (im->w && im->h) {
                     const uint8_t *pixel = im->rgba + (im->h / 2) * im->stride + 4 * (im->w / 2);
                     for (int c = 0; c < 4; c++) checksum = (checksum ^ pixel[c]) * UINT64_C(1099511628211);
+                    if (border_depth && im->type == IMAGE_TYPE_OUTLINE) {
+                        for (int y = 1; y < 8; y++) for (int x = 1; x < 8; x++) {
+                            const uint8_t *sample = im->rgba +
+                                (size_t) (im->h * y / 8) * im->stride + 4 * (im->w * x / 8);
+                            for (int c = 0; c < 4; c++)
+                                checksum = (checksum ^ sample[c]) * UINT64_C(1099511628211);
+                        }
+                    }
                 }
                 images++;
             }

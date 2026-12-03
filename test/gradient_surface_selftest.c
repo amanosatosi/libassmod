@@ -1572,12 +1572,47 @@ static bool border_depth_slides(ASS_Library *lib, ASS_Renderer *renderer)
     return ok;
 }
 
+static bool border_depth_animation(ASS_Library *lib, ASS_Renderer *renderer)
+{
+    const int type = IMAGE_TYPE_OUTLINE;
+    Frame first = {0}, last = {0}, middle = {0}, alpha = {0};
+    ASS_Track *track = track_for(lib, "{" BORDER_DRAW
+        "\\bord10\\t(0,1000,\\bord30)" BORDER_ISO BORDER_SHAPES);
+    bool ok = track && render_track(renderer, track, 0, &first) &&
+        render_track(renderer, track, 1000, &last);
+    if (ok) {
+        const uint8_t *a = pixel(&first, type, 94, 150);
+        const uint8_t *b = pixel(&last, type, 83, 150);
+        ok &= check(a[3] > 250 && b[3] > 250 && abs(a[2] - b[2]) < 12 &&
+                    pixel(&first, type, 83, 150)[3] == 0,
+                    "animated thickness preserves depth at equivalent fractions");
+    }
+    if (track) ass_free_track(track);
+    ok &= render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO
+        "\\t(0,1000," BORDER_OSI ")" BORDER_SHAPES, 500, &middle);
+    ok &= render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO
+        "\\3gra(90,&H00&,&H00&)\\3gras0\\grdsdosi"
+        "\\t(0,1000,\\3gra(90,&HC0&,&HC0&))" BORDER_SHAPES, 500, &alpha);
+    if (middle.pixels && alpha.pixels) {
+        const uint8_t *p = pixel(&middle, type, 98, 150);
+        ok &= check(abs(p[0] - 128) <= 1 && abs(p[2] - 128) <= 1 &&
+                    pixel(&alpha, type, 98, 150)[3] == 255 &&
+                    pixel(&alpha, type, 81, 150)[3] == 63,
+                    "direction crossfade or independent outside-in alpha wipe");
+    }
+    release(&first);
+    release(&last);
+    release(&middle);
+    release(&alpha);
+    return ok;
+}
+
 static bool border_depth_sources(ASS_Library *lib, ASS_Renderer *renderer)
 {
     int type = IMAGE_TYPE_OUTLINE;
     bool ok = true;
     const char *metadata = "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,"
-                           "{" BORDER_ISO "}\\n";
+                           "{" BORDER_ISO "}\n";
     Frame reference = {0};
     if (!render(lib, renderer, "{" BORDER_DRAW "\\bord20" BORDER_ISO BORDER_SHAPES, 0, &reference))
         return false;
@@ -1661,6 +1696,7 @@ static bool border_depth(ASS_Library *lib, ASS_Renderer *renderer)
 {
     bool ok = border_depth_pixels(lib, renderer);
     ok &= border_depth_slides(lib, renderer);
+    ok &= border_depth_animation(lib, renderer);
     ok &= border_depth_sources(lib, renderer);
     const char *geometry[] = {
         "\\xbord20\\ybord10", "\\bord13\\frz25\\fscx120\\fscy75",
@@ -1677,10 +1713,15 @@ static bool border_depth(ASS_Library *lib, ASS_Renderer *renderer)
     }
     ok &= check(border_depth_pair(lib, renderer, "\\an5\\pos(320,180)\\fs64\\bord12",
                                   "}O   O\\NO O", 0), "multiline text and glyph holes");
+    ok &= check(border_depth_pair(lib, renderer, BORDER_DRAW "\\bord18\\blur1",
+                    "}m 0 0 l 90 0 90 90 0 90 m 110 0 l 200 0 200 90 110 90", 0),
+                "merged outline contours with blur");
+    ok &= check(border_depth_pair(lib, renderer, "\\an5\\pos(320,180)\\vert1\\fs38\\bord9",
+                    "}<OO|oo> O", 0), "native vertical furigana with inherited contour paint");
     Frame box = {0}, waiting = {0};
     ok &= render(lib, renderer, "{" BOX "\\4c&H202020&\\boxr18\\bbs18"
                  "\\bbgrd(iso," BORDER_STOPS ")\\bbga(osi,&H00&,&H60&)}BOX", 0, &box);
-    ok &= render(lib, renderer, "{\\an5\\pos(320,180)\\fs60\\bord14\\kf300"
+    ok &= render(lib, renderer, "{\\an5\\pos(320,180)\\fs60\\bord14\\kt100\\k300"
                  "\\3sgrd(osi," BORDER_STOPS ")}OOOO", 0, &waiting);
     ok &= check(box.pixels && red_blue(&box, IMAGE_TYPE_OUTLINE), "BS4 ring contour paint");
     ok &= check(waiting.pixels && red_blue(&waiting, IMAGE_TYPE_OUTLINE), "waiting outline contour paint");

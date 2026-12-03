@@ -589,6 +589,13 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
         step->target = prepare_slide_endpoint(&slide->target, bounds, mapping);
         if (!i)
             sampler->source = prepare_slide_endpoint(&slide->source, bounds, mapping);
+        if (slide->crossfade) {
+            step->direction_mode = GRADIENT_DIRECTION_ANGLE;
+            step->dx = step->dy = 0;
+            step->leading_edge = slide->progress;
+            step->width = 1;
+            continue;
+        }
         const bool explicit_direction = slide->direction.set;
         const MangetsuGradientLayer *orientation = slide->target.active &&
             slide->target.coordinate_mode != MANGETSU_GRADIENT_VECTOR ?
@@ -618,6 +625,8 @@ void ass_gradient_slide_prepare(MangetsuGradientSlideSampler *sampler,
     slide = layer->slide;
     for (int i = sampler->count - 1; i >= 0; i--, slide = slide->source.slide) {
         MangetsuGradientSlideStep *step = &sampler->steps[i];
+        if (slide->crossfade)
+            continue;
         if (step->direction_mode != GRADIENT_DIRECTION_ANGLE) {
             step->progress = slide->progress;
             /* Use the vertical script-to-frame scale for the scalar band

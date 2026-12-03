@@ -23,7 +23,7 @@ without explicit gradient paint falls back to solid box RGB/alpha, not to the
 fill's gradient. See [box tags](box-tags.md).
 
 Vector corner order is top left, top right, bottom left, bottom right. Attached
-Mangetsu syntax is `(angle,first_color[,position%,color...],last_color)`;
+Mangetsu syntax is `(direction,first_color[,position%,color...],last_color)`;
 alpha uses the same stop grammar with inverse-alpha values. Named colors are
 the shared `$white`/`$shiro`/`$siro`, `$black`/`$kuro` shortcuts. Stops may
 repeat positions. Colors interpolate component-wise without gamma correction.
@@ -72,6 +72,43 @@ Positioned-target regressions also assert visible RGB on supported targets,
 independent simultaneous channels and borders, paint replacement/reset, animated
 coordinates/angles/stops, malformed input, drawing masks, clipping, fades and
 outside fallback. CI results establish validation.
+
+## Border directions
+
+The direction of a border stop gradient can be a numeric angle, `iso`, or
+`osi`. `iso` starts at the inner boundary and finishes at the outer
+boundary. `osi` starts at the outer boundary and finishes at the inner
+boundary. Each numbered ring uses its own inner and outer contours, including
+the edges of holes. Stop percentages span that ring's local thickness. Color
+and inverse-alpha stops can use different directions on the same ring.
+
+| Border paint | Tags that accept `iso` and `osi` |
+| --- | --- |
+| First outline | `\3grd`, `\3gra`, `\1bgrd`, `\1bga` |
+| All native outline rings | `\Nbgrd`, `\Nbga` for N = 1–10 |
+| Positioned outline color | `\3pgrd`, `\Nbpgrd` for N = 1–10 |
+| Waiting karaoke outline | `\3sgrd` |
+| BS4 outward rings | `\Nbbgrd`, `\Nbbga` for N = 1–10, with `\bbgrd` and `\bbga` for ring 1 |
+
+Positioned outline color applies contour paint inside its existing script
+rectangle and retains the solid fallback outside. Four-corner gradient tags
+still take corner values. The contour keywords apply to border paint only.
+
+```ass
+{\bord18\3grd(iso,&H0000FF&,50%,&H00FF00&,&HFF0000&)\3gra(osi,&H00&,&H80&)}Color and alpha
+{\1bs12\2bs12\3bs10\1bgrd(iso,&H0000FF&,&HFF0000&)\2bgrd(osi,&H00FF00&,&HFFFF00&)\3bgrd(90,&H0080FF&,&HFF00FF&)}Three independent rings
+{\bord18\3pgrd(0,0,640,360,iso,&H0000FF&,&HFF0000&)}Inside the script rectangle
+{\bs4\boxp20\bbs14\bbgrd(osi,&H0000FF&,&HFF0000&)}BS4 outward ring
+```
+
+The renderer derives depth from the transformed, unblurred outline masks.
+It keeps the ring's existing antialiasing and compositing. Blur samples beyond
+the geometric edge retain that edge's endpoint paint. Thin or heavily
+foreshortened rings may show only part of the ramp at pixel resolution.
+Zero-width rings contribute no gradient surface. BS3 opaque boxes use their
+existing background paint. Ordinary transforms blend the sampled paints
+when switching between an angle and a contour direction, or between
+`iso` and `osi`. Same-direction transforms retain stop interpolation.
 
 ## Sliding gradient transitions
 
@@ -129,11 +166,22 @@ overlapping in-progress slides on one channel.
 
 
 The global `\grdsd` sets the wipe direction independently of its width and
-the orientation of either gradient. It accepts finite signed decimal degrees.
+the orientation of either gradient. It accepts finite signed decimal degrees
+and the border-only directions `iso` and `osi`.
 `0` moves right, `90` down, `180` left, and `270` up. Equivalent angles wrap
 around, so `-90` moves up. A bare `\grdsd` restores the active style or actor
 default and otherwise uses the automatic gradient-derived direction.
-The tag takes its number directly. A parenthesized argument has no effect.
+The tag takes its direction directly. Parenthesized arguments are ignored.
+
+Border slides use the same width tags listed above. With automatic direction,
+a contour-oriented destination reveals paint through the thickness of its ring.
+A solid or corner-gradient destination uses the preceding gradient's direction.
+`\grdsdiso` and `\grdsdosi` can wipe across the thickness even when both
+paints use numeric orientations. A numeric override can wipe across the screen
+with contour-oriented paint. The band width is measured in script pixels and
+scaled by the frame's vertical script scale for contour wipes. A sharp wipe
+reveals the same normalized fraction of each selected ring at once.
+Non-border wipes keep their numeric override or automatic direction.
 
 Each wipe keeps the direction selected at its construction. Inside `\t`
 the setting applies to subsequent tags in that transform, and the direction
@@ -143,6 +191,8 @@ setting to enable a wipe. `\grds0` still gives a sharp edge.
 ```ass
 {\grds20\grdsd180\1grd(45,&H0000FF&,&H00FF00&)\t(0,1000,\1grd(45,&HFF0000&,&HFFFFFF&))}Right-to-left wipe
 {\grds20\grdsd180\grdsd\1grd(45,&H0000FF&,&H00FF00&)\t(0,1000,\1grd(45,&HFF0000&,&HFFFFFF&))}Inherited or automatic direction
+{\bord20\3grds0\3grd(0,&H0000FF&,&H00FFFF&)\t(0,1000,\3grd(iso,&HFF0000&,&HFFFFFF&))}Sharp inside-out wipe
+{\bord20\3gras12\grdsdosi\3gra(90,&H00&,&H80&)\t(0,1000,\3gra(90,&H80&,&H00&))}Outside-in alpha wipe with numeric stop direction
 ```
 
 Sliding applies to gradient paint and transitions with a gradient endpoint.
