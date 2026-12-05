@@ -56,7 +56,8 @@ jobs:
             fi
             meson setup "build-$revision" "$source" --buildtype="$buildtype" -Db_ndebug="$ndebug" \
               -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled \
-              -Dcheckasm=disabled -Dfuzz=disabled -Dasm=enabled -Dfontconfig=disabled
+              -Dcheckasm=disabled -Dfuzz=disabled -Dasm=enabled -Dfontconfig=disabled \
+              -Drequire-system-font-provider=false -Dlibunibreak=disabled
             meson compile -C "build-$revision"
             flags=()
             if [[ $revision != upstream ]]; then flags+=(-DMANGETSU); fi
