@@ -89,13 +89,30 @@ static bool test_subtract_operand_order(void)
     return ok;
 }
 
-static bool test_normal_composition(ASS_Renderer *renderer)
+static char *make_script(const char *tags);
+
+static bool test_normal_composition(ASS_Library *library, ASS_Renderer *renderer)
 {
     enum { W = 259, H = 4 };
-    ASS_ImageRGBA *image = ass_rgba_image_alloc(renderer, 258, H + 1, -1, -1,
-        IMAGE_TYPE_CHARACTER, ASS_RGBA_OWNER_CALLER, "normal composition test");
-    if (!image)
+    char *script = make_script("{\\an7\\pos(0,0)\\p1}m 0 0 l 40 0 40 12 0 12");
+    ASS_Track *track = script ? ass_read_memory(library, script, strlen(script), NULL) : NULL;
+    free(script);
+    if (!track)
         return false;
+    ass_set_frame_size(renderer, WIDTH * 8, HEIGHT * 8);
+    ass_set_storage_size(renderer, WIDTH * 8, HEIGHT * 8);
+    ASS_ImageRGBA *image = ass_render_frame_rgba(renderer, track, 0, NULL);
+    ass_set_frame_size(renderer, WIDTH, HEIGHT);
+    ass_set_storage_size(renderer, WIDTH, HEIGHT);
+    ass_free_track(track);
+    if (!image || image->next || image->w < 258 || image->h < H + 1) {
+        ass_free_images_rgba(image);
+        return false;
+    }
+    image->dst_x = -1;
+    image->dst_y = -1;
+    image->w = 258;
+    image->h = H + 1;
 
     uint8_t source[H + 1][258][4];
     for (int y = 0; y <= H; y++) {
@@ -330,7 +347,7 @@ int main(void)
     ass_set_fonts(renderer, NULL, "sans-serif",
                   ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
     ok &= test_flat_rgba_paint(library, renderer);
-    ok &= test_normal_composition(renderer);
+    ok &= test_normal_composition(library, renderer);
     ok &= test_subtract_render(library, renderer);
 
     static const char *numeric[] = {
