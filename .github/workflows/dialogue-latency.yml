@@ -1,0 +1,110 @@
+name: Dialogue editing latency
+
+on:
+  push:
+    branches: [codex/rgba-low-latency]
+    paths:
+      - 'libass/**'
+      - 'test/dialogue_latency.c'
+      - '.github/scripts/dialogue-latency.py'
+      - '.github/workflows/dialogue-latency.yml'
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: d1153554ae4184726fdcc82c752ef4606800ffe4
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: libass/libass
+          ref: 4a05d8127f525943ebf45fdc6497c9e665947f0d # 0.17.5
+          path: upstream
+      - name: Install common dependencies and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build nasm pkg-config libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev libpng-dev fonts-noto-core fonts-noto-cjk
+      - name: Build comparison binaries
+        run: |
+          set -eu
+          mkdir -p latency-results
+          {
+            git rev-parse HEAD
+            git -C baseline rev-parse HEAD
+            git -C upstream rev-parse HEAD
+            lscpu
+            cc --version
+            dpkg-query -W libfreetype-dev libfribidi-dev libharfbuzz-dev fonts-noto-core fonts-noto-cjk
+            sha256sum /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf
+          } > latency-results/environment.txt
+          for revision in upstream baseline baseline-debug baseline-release-assert optimized; do
+            source=$revision
+            buildtype=release
+            ndebug=true
+            if [[ $revision == baseline-* ]]; then
+              source=baseline
+              ndebug=false
+              if [[ $revision == baseline-debug ]]; then
+                buildtype=debugoptimized
+              fi
+            elif [[ $revision == optimized ]]; then
+              source=.
+            fi
+            meson setup "build-$revision" "$source" --buildtype="$buildtype" -Db_ndebug="$ndebug" \
+              -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled \
+              -Dcheckasm=disabled -Dfuzz=disabled -Dasm=enabled -Dfontconfig=disabled
+            meson compile -C "build-$revision"
+            flags=()
+            if [[ $revision != upstream ]]; then flags+=(-DMANGETSU); fi
+            for pass in timing alloc; do
+              count=()
+              if [[ $pass == alloc ]]; then
+                count=(-DCOUNT_ALLOCATIONS -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+              fi
+              cc -O3 -std=c99 "${flags[@]}" "${count[@]}" -I "$source/libass" \
+                test/dialogue_latency.c "build-$revision/libass/libass.a" \
+                $(pkg-config --libs freetype2 fribidi harfbuzz libpng) -lm -pthread \
+                -o "build-$revision/dialogue-$pass"
+            done
+          done
+      - name: Benchmark on the same runner
+        run: |
+          set -eu
+          fonts=(/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf
+                 /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+                 /usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf)
+          affinity=$(awk '/Cpus_allowed_list/ {split($2, cpus, /[-,]/); print cpus[1]}' /proc/self/status)
+          for round in 1 2 3; do
+            revisions=(upstream baseline baseline-debug baseline-release-assert optimized)
+            for offset in 0 1 2 3 4; do
+              revision=${revisions[(offset + round - 1) % 5]}
+              apis=(legacy rgba auto)
+              if [[ $revision == upstream ]]; then apis=(legacy); fi
+              for api in "${apis[@]}"; do
+                taskset -c "$affinity" "build-$revision/dialogue-timing" timing "$api" "${fonts[@]}" \
+                  > "latency-results/$revision.$api.$round.csv"
+                if [[ $round == 1 ]]; then
+                  taskset -c "$affinity" "build-$revision/dialogue-alloc" alloc "$api" "${fonts[@]}" \
+                    > "latency-results/$revision.$api.alloc.csv"
+                  "build-$revision/dialogue-timing" verify "$api" "${fonts[@]}" \
+                    > "latency-results/$revision.$api.hash"
+                fi
+              done
+            done
+          done
+      - name: Compare pixels and summarize latency
+        run: |
+          python .github/scripts/dialogue-latency.py latency-results
+          cat latency-results/report.md >> "$GITHUB_STEP_SUMMARY"
+          for api in legacy rgba auto; do
+            diff -u "latency-results/baseline.$api.hash" "latency-results/optimized.$api.hash"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dialogue-latency
+          path: latency-results/
