@@ -842,13 +842,39 @@ static inline GradientBorderSample sample_border_depth(const BorderDepthMap *map
     };
 }
 
+static inline void paint_black_or_white_row(uint8_t *restrict dst,
+                                           const uint8_t *restrict src, int width,
+                                           unsigned opacity, uint32_t channels)
+{
+    if (opacity == 255) {
+        for (int x = 0; x < width; x++, dst += 4) {
+            uint32_t pixel = src[x] * channels;
+            memcpy(dst, &pixel, sizeof(pixel));
+        }
+    } else {
+        for (int x = 0; x < width; x++, dst += 4) {
+            uint32_t pixel = (src[x] * opacity / 255) * channels;
+            memcpy(dst, &pixel, sizeof(pixel));
+        }
+    }
+}
+
 static void paint_solid_rgba(ASS_Renderer *renderer, ASS_ImageRGBA *img,
                             const uint8_t *mask, int stride, int w, int h,
                             uint32_t color, int layer)
 {
     unsigned r = _r(color), g = _g(color), b = _b(color), opacity = 255 - _a(color);
+    bool white = (color >> 8) == 0xffffff;
+    bool black_or_white = white || (color >> 8) == 0;
+    /* An opaque white tile copies coverage to all channels. Black writes
+     * coverage to alpha only. Packed stores avoid dependent table loads. */
+    const uint8_t alpha_lane[4] = {0, 0, 0, 1};
+    uint32_t alpha_channel;
+    memcpy(&alpha_channel, alpha_lane, sizeof(alpha_channel));
+    uint32_t channels = white ? 0x01010101 : alpha_channel;
     SolidRgbaTable *table = &renderer->solid_rgba[layer];
-    bool use_table = (table->valid && table->color == color) || (int64_t) w * h >= 256;
+    bool use_table = !black_or_white &&
+        ((table->valid && table->color == color) || (int64_t) w * h >= 256);
     if (use_table && (!table->valid || table->color != color)) {
         for (unsigned i = 0; i < 256; i++) {
             unsigned a = i * opacity / 255;
@@ -863,7 +889,10 @@ static void paint_solid_rgba(ASS_Renderer *renderer, ASS_ImageRGBA *img,
     for (int y = 0; y < h; y++) {
         const uint8_t *src = mask + (size_t) y * stride;
         uint8_t *dst = img->rgba + (size_t) y * img->stride;
-        if (use_table) {
+        if (black_or_white) {
+            paint_black_or_white_row(dst, src, w, opacity, channels);
+            dst += (size_t) w * 4;
+        } else if (use_table) {
             for (int x = 0; x < w; x++, dst += 4)
                 memcpy(dst, table->pixels[src[x]], 4);
         } else {
