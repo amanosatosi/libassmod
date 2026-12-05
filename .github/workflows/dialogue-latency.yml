@@ -7,10 +7,37 @@ on:
       - 'libass/**'
       - 'test/dialogue_latency.c'
       - '.github/scripts/dialogue-latency.py'
+      - '.github/scripts/fetch-dialogue-fonts.py'
+      - '.github/scripts/profile-dialogue-stages.py'
       - '.github/workflows/dialogue-latency.yml'
   workflow_dispatch:
 
 jobs:
+  sanitized-regressions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build nasm pkg-config libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev libpng-dev
+      - name: Build with ASan and UBSan
+        run: |
+          meson setup build --buildtype=debug -Db_sanitize=address,undefined \
+            -Dtest=enabled -Ddefault_library=static -Dc_args=-fno-omit-frame-pointer
+          meson compile -C build
+      - name: Run targeted regressions
+        env:
+          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          meson test -C build --no-rebuild --print-errorlogs \
+            rgba-ownership-lifetime repeated-paint-event-render column-layout-groups \
+            gradient-surface-pixels gradient-slide-direction gradient-slide-lifetime \
+            border-gradient-depth clip-regression global-positioned-alpha \
+            vsfiltermod-blend karaoke-paint-extension multi-border-extension \
+            numbered-secondary-border actor-colorcoding style-extensions
+
   benchmark:
     runs-on: ubuntu-24.04
     steps:
@@ -27,7 +54,7 @@ jobs:
       - name: Install common dependencies and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build nasm pkg-config libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev libpng-dev fonts-noto-core fonts-noto-cjk
+          sudo apt-get install -y meson ninja-build nasm pkg-config libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev libpng-dev
       - name: Build comparison binaries
         run: |
           set -eu
@@ -38,8 +65,8 @@ jobs:
             git -C upstream rev-parse HEAD
             lscpu
             cc --version
-            dpkg-query -W libfreetype-dev libfribidi-dev libharfbuzz-dev fonts-noto-core fonts-noto-cjk
-            sha256sum /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf
+            dpkg-query -W libfreetype-dev libfribidi-dev libharfbuzz-dev
+            python .github/scripts/fetch-dialogue-fonts.py latency-fonts
           } > latency-results/environment.txt
           for revision in upstream baseline baseline-debug baseline-release-assert optimized; do
             source=$revision
@@ -75,9 +102,9 @@ jobs:
       - name: Benchmark on the same runner
         run: |
           set -eu
-          fonts=(/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf
-                 /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
-                 /usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf)
+          fonts=(latency-fonts/NotoSans-Regular.ttf
+                 latency-fonts/NotoSansCJKjp-Regular.otf
+                 latency-fonts/NotoSansMyanmar-Regular.ttf)
           affinity=$(awk '/Cpus_allowed_list/ {split($2, cpus, /[-,]/); print cpus[1]}' /proc/self/status)
           for round in 1 2 3; do
             revisions=(upstream baseline baseline-debug baseline-release-assert optimized)
@@ -103,6 +130,37 @@ jobs:
           cat latency-results/report.md >> "$GITHUB_STEP_SUMMARY"
           for api in legacy rgba auto; do
             diff -u "latency-results/baseline.$api.hash" "latency-results/optimized.$api.hash"
+          done
+      - name: Attribute render stages in separate builds
+        run: |
+          set -eu
+          mkdir -p profile-tree
+          fonts=(latency-fonts/NotoSans-Regular.ttf latency-fonts/NotoSansCJKjp-Regular.otf
+                 latency-fonts/NotoSansMyanmar-Regular.ttf)
+          for revision in upstream baseline optimized; do
+            checkout=$revision
+            flags=(-DMANGETSU)
+            if [[ $revision == upstream ]]; then flags=(); fi
+            if [[ $revision == optimized ]]; then checkout=.; fi
+            tree="profile-tree/$revision"
+            mkdir -p "$tree"
+            git -C "$checkout" archive HEAD | tar -x -C "$tree"
+            python .github/scripts/profile-dialogue-stages.py "$tree"
+            meson setup "build-profile-$revision" "$tree" --buildtype=release -Db_ndebug=true \
+              -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled \
+              -Dcheckasm=disabled -Dfuzz=disabled -Dasm=enabled -Dfontconfig=disabled \
+              -Drequire-system-font-provider=false -Dlibunibreak=disabled
+            meson compile -C "build-profile-$revision"
+            cc -O3 -std=c99 "${flags[@]}" -DPROFILE_STAGES -I "$tree/libass" \
+              test/dialogue_latency.c "build-profile-$revision/libass/libass.a" \
+              $(pkg-config --libs freetype2 fribidi harfbuzz libpng) -lm -pthread \
+              -o "build-profile-$revision/dialogue-stages"
+            apis=(legacy rgba)
+            if [[ $revision == upstream ]]; then apis=(legacy); fi
+            for api in "${apis[@]}"; do
+              "build-profile-$revision/dialogue-stages" profile "$api" "${fonts[@]}" \
+                > "latency-results/$revision.$api.stages.csv"
+            done
           done
       - uses: actions/upload-artifact@v4
         if: always()

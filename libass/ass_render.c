@@ -6197,7 +6197,8 @@ static bool append_glyph_to_target(RenderContext *state,
     if (state->chat_enabled)
         info->chat_bubble = state->chat_bubble;
     info->gradient = state->gradient;
-    info->mangetsu_gradient = state->mangetsu_gradient;
+    if (state->mangetsu_gradient_next_id)
+        info->mangetsu_gradient = state->mangetsu_gradient;
     info->positioned_alpha_mask = state->positioned_alpha_mask;
     info->pattern = state->pattern;
     info->secondary_outline = state->secondary_outline;
@@ -12869,7 +12870,7 @@ static bool render_event(RenderContext *state, ASS_Event *event,
     }
 
     TextInfo *text_info = &state->text_info;
-    BS4BoxGeometry bs4_box_geometry = {0};
+    BS4BoxGeometry bs4_box_geometry;
     if (text_info->length == 0) {
         // no valid symbols in the event; this can be smth like {comment}
         free_render_context(state);

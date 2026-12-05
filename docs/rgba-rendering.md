@@ -58,7 +58,12 @@ Use these to probe for RGBA/image-fill API availability in host code.
   - Renders the frame directly into RGBA nodes. `ass_frame_needs_rgba(renderer)` will also be set when any event required RGBA.
 - `void ass_free_images_rgba(ASS_ImageRGBA *img);`
   - Free the linked list returned by `ass_render_frame_rgba`.
-- `ASS_RenderResult ass_render_frame_auto(...)` (or check `ass_frame_needs_rgba`) is the convenience wrapper added in libassmod to fetch both `ASS_Image` and `ASS_ImageRGBA` without losing the legacy behavior.
+- `ASS_RenderResult ass_render_frame_auto(...)` chooses the output format from
+  the rendered events. Check `use_rgba` to choose the list to composite.
+- `ass_composite_images_bgra_preserve_alpha(...)` composites RGBA tiles over a
+  BGRA8 video frame and leaves every destination alpha byte intact. Hosts that
+  currently save and restore the frame's alpha plane around
+  `ass_composite_images_bgra(...)` can use this entry point when available.
 - `int ass_set_tag_image_rgba(...)` / `void ass_clear_tag_images(...)`
   - Register or clear host-decoded image buffers used by `\img` tags.
 

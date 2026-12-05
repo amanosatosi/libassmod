@@ -665,10 +665,17 @@ void ass_free_images_rgba(ASS_ImageRGBA *img);
  * an existing BGRA8 frame. Do not pass copied or caller-created image nodes.
  * The frame is updated in place, so every image blends against the video and
  * all earlier subtitle images. A negative stride is supported when dst points
- * at the logical top-left row. Returns 0 on success and -1 for invalid input.
+ * at the logical top-left row. The alpha bytes in each affected tile
+ * rectangle are set to zero. Returns 0 on success and -1 for invalid input.
  */
 int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
                               int width, int height, int stride);
+/**
+ * Composite as ass_composite_images_bgra() while preserving the destination
+ * alpha bytes. The destination alpha does not participate in color blending.
+ */
+int ass_composite_images_bgra_preserve_alpha(ASS_ImageRGBA *img, uint8_t *dst,
+                                             int width, int height, int stride);
 int ass_track_has_rgba(ASS_Track *track);
 /**
  * Return non-zero once the track contains a Mangetsu \\blend override.

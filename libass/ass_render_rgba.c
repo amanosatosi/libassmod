@@ -719,27 +719,16 @@ bool ass_rgba_image_clip_to_frame(ASS_Renderer *priv, ASS_ImageRGBA *img)
     if (x1 <= 0 || y1 <= 0 || x0 >= priv->width || y0 >= priv->height)
         return false;
 
-    if (x0 < 0) {
-        int clip = (int) -x0;
-        img->rgba += (size_t) clip * 4;
-        img->w -= clip;
-        img->dst_x = 0;
+    if (x0 < 0 || y0 < 0 || x1 > priv->width || y1 > priv->height) {
+        int left = (int) FFMAX(0, x0), top = (int) FFMAX(0, y0);
+        img->rgba += (size_t) (left - x0) * 4 + (size_t) (top - y0) * img->stride;
+        img->w = (int) FFMIN(x1, priv->width) - left;
+        img->h = (int) FFMIN(y1, priv->height) - top;
+        img->dst_x = left;
+        img->dst_y = top;
+        if (!ass_rgba_image_view_valid(img, "clip result"))
+            return false;
     }
-    if (y0 < 0) {
-        int clip = (int) -y0;
-        img->rgba += (size_t) clip * img->stride;
-        img->h -= clip;
-        img->dst_y = 0;
-    }
-    if ((int64_t) img->dst_x + img->w > priv->width)
-        img->w = priv->width - img->dst_x;
-    if ((int64_t) img->dst_y + img->h > priv->height)
-        img->h = priv->height - img->dst_y;
-
-    if (img->w <= 0 || img->h <= 0)
-        return false;
-    if (!ass_rgba_image_view_valid(img, "clip result"))
-        return false;
     for (int y = 0; y < img->h; y++) {
         uint8_t *row = img->rgba + (size_t) y * img->stride;
         for (int x = 0; x < img->w; x++)
@@ -1137,8 +1126,21 @@ void ass_free_images_rgba(ASS_ImageRGBA *img)
     }
 }
 
-int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
-                              int width, int height, int stride)
+static void compose_normal_row(const uint8_t *src, uint8_t *out,
+                               int width, uint8_t alpha_mask)
+{
+    for (int x = 0; x < width; x++, src += 4, out += 4) {
+        unsigned inv_alpha = 255 - src[3];
+        out[0] = (uint8_t) (src[2] + out[0] * inv_alpha / 255);
+        out[1] = (uint8_t) (src[1] + out[1] * inv_alpha / 255);
+        out[2] = (uint8_t) (src[0] + out[2] * inv_alpha / 255);
+        out[3] &= alpha_mask;
+    }
+}
+
+static int composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
+                                 int width, int height, int stride,
+                                 uint8_t alpha_mask)
 {
     int64_t stride_abs = stride < 0 ? -(int64_t) stride : stride;
     if (!dst || width <= 0 || height <= 0 || !stride ||
@@ -1148,8 +1150,7 @@ int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
     /* Validate the complete list before modifying dst so callers may safely
      * fall back to their normal compositor on error. */
     for (ASS_ImageRGBA *cur = img; cur; cur = cur->next)
-        if (!ass_rgba_image_private(cur, "BGRA composition preflight") ||
-                !ass_rgba_image_view_valid(cur, "BGRA composition preflight"))
+        if (!ass_rgba_image_view_valid(cur, "BGRA composition preflight"))
             return -1;
 
     for (ASS_ImageRGBA *cur = img; cur; cur = cur->next) {
@@ -1205,22 +1206,19 @@ int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
             mode = ASS_BLEND_NORMAL;
         }
 
+        if (mode == ASS_BLEND_NORMAL) {
+            for (int y = y0; y < y1; y++)
+                compose_normal_row(rgba + (size_t) (y - y0) * cur->stride,
+                    dst + (ptrdiff_t) y * stride + (size_t) x0 * 4, x1 - x0, alpha_mask);
+            continue;
+        }
         for (int y = y0; y < y1; y++) {
             const uint8_t *src = rgba + (size_t) (y - y0) * cur->stride;
-            const uint8_t *straight = blend_rgb ?
-                blend_rgb + (size_t) (y - y0) * priv->blend_stride : NULL;
+            const uint8_t *straight = blend_rgb + (size_t) (y - y0) * priv->blend_stride;
             uint8_t *out = dst + (ptrdiff_t) y * stride + (size_t) x0 * 4;
             for (int x = 0; x < x1 - x0; x++) {
                 unsigned alpha = src[4 * x + 3];
-                if (mode == ASS_BLEND_NORMAL) {
-                    unsigned inv_alpha = 255 - alpha;
-                    out[4 * x + 0] = (uint8_t) (src[4 * x + 2] +
-                        out[4 * x + 0] * inv_alpha / 255);
-                    out[4 * x + 1] = (uint8_t) (src[4 * x + 1] +
-                        out[4 * x + 1] * inv_alpha / 255);
-                    out[4 * x + 2] = (uint8_t) (src[4 * x + 0] +
-                        out[4 * x + 2] * inv_alpha / 255);
-                } else if (alpha) {
+                if (alpha) {
                     for (int c = 0; c < 3; c++) {
                         int source_channel = 2 - c;
                         out[4 * x + c] = ass_blend_compose_channel(
@@ -1228,9 +1226,21 @@ int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
                             out[4 * x + c], (uint8_t) alpha);
                     }
                 }
-                out[4 * x + 3] = 0;
+                out[4 * x + 3] &= alpha_mask;
             }
         }
     }
     return 0;
+}
+
+int ass_composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
+                              int width, int height, int stride)
+{
+    return composite_images_bgra(img, dst, width, height, stride, 0);
+}
+
+int ass_composite_images_bgra_preserve_alpha(ASS_ImageRGBA *img, uint8_t *dst,
+                                             int width, int height, int stride)
+{
+    return composite_images_bgra(img, dst, width, height, stride, UINT8_MAX);
 }

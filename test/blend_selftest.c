@@ -123,15 +123,26 @@ static bool render_hash(ASS_Library *library, ASS_Renderer *renderer,
     int change = 0;
     ASS_ImageRGBA *images = ass_render_frame_rgba(renderer, track, time, &change);
     uint8_t frame[HEIGHT][WIDTH][4];
+    uint8_t preserved[HEIGHT][WIDTH][4];
     for (int y = 0; y < HEIGHT; y++)
         for (int x = 0; x < WIDTH; x++) {
             frame[y][x][0] = (uint8_t) (20 + x * 3);
             frame[y][x][1] = (uint8_t) (30 + y * 4);
             frame[y][x][2] = (uint8_t) (220 - x * 2);
             frame[y][x][3] = 0;
+            memcpy(preserved[HEIGHT - 1 - y][x], frame[y][x], 3);
+            preserved[HEIGHT - 1 - y][x][3] = (uint8_t) (x * 9 + y * 17);
         }
     bool ok = images && ass_composite_images_bgra(
         images, &frame[0][0][0], WIDTH, HEIGHT, WIDTH * 4) == 0;
+    ok &= ass_composite_images_bgra_preserve_alpha(images,
+        &preserved[HEIGHT - 1][0][0], WIDTH, HEIGHT, -WIDTH * 4) == 0;
+    for (int y = 0; y < HEIGHT; y++)
+        for (int x = 0; x < WIDTH; x++) {
+            const uint8_t *pixel = preserved[HEIGHT - 1 - y][x];
+            ok &= !memcmp(frame[y][x], pixel, 3) &&
+                pixel[3] == (uint8_t) (x * 9 + y * 17);
+        }
     *hash = UINT64_C(1469598103934665603);
     for (size_t i = 0; i < sizeof(frame); i++) {
         *hash ^= ((uint8_t *) frame)[i];

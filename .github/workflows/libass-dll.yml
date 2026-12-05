@@ -176,10 +176,10 @@ jobs:
             -Dc_args="$inc" `
             -Dc_link_args="$link"
           if ($LASTEXITCODE) { throw 'Meson setup failed' }
-          $commands = Get-Content (Join-Path $env:BUILD_DIR 'compile_commands.json') -Raw | ConvertFrom-Json
-          $rgba = $commands | Where-Object { $_.file -match '[/\\]ass_render_rgba\.c$' }
-          if (!$rgba -or $rgba.command -notmatch '[/\-]DNDEBUG(\s|$)') {
-            throw 'Production RGBA compilation must define NDEBUG'
+          $options = meson introspect --buildoptions $env:BUILD_DIR | ConvertFrom-Json
+          if (($options | Where-Object name -eq 'b_ndebug').value -ne 'true' -or
+              !($options | Where-Object name -eq 'debug').value) {
+            throw 'Production DLL requires NDEBUG and debug symbols'
           }
 
       - name: Build
@@ -284,6 +284,23 @@ jobs:
           name: libass-dll
           path: artifact/*
           if-no-files-found: error
+
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/heads/codex/rgba-low-latency' && !inputs.gradient_direction
+        with:
+          ref: d1153554ae4184726fdcc82c752ef4606800ffe4
+          path: latency-baseline
+
+      - name: Compare MSVC Windows DLL latency
+        if: github.ref == 'refs/heads/codex/rgba-low-latency' && !inputs.gradient_direction
+        run: ./.github/scripts/windows-dialogue-latency.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref == 'refs/heads/codex/rgba-low-latency'
+        with:
+          name: windows-dialogue-latency
+          path: windows-latency-results/
+          if-no-files-found: ignore
 
       - name: Build timing and cache summary
         if: always()

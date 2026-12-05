@@ -80,8 +80,10 @@ static double timestamp(int cpu)
         QueryThreadCycleTime(GetCurrentThread(), &cycles);
         return (double) cycles;
     }
-    LARGE_INTEGER ticks, frequency;
-    QueryPerformanceFrequency(&frequency);
+    static LARGE_INTEGER frequency;
+    if (!frequency.QuadPart)
+        QueryPerformanceFrequency(&frequency);
+    LARGE_INTEGER ticks;
     QueryPerformanceCounter(&ticks);
     return (double) ticks.QuadPart * 1e6 / frequency.QuadPart;
 #else
@@ -90,6 +92,33 @@ static double timestamp(int cpu)
     return ts.tv_sec * 1e6 + ts.tv_nsec * 1e-3;
 #endif
 }
+
+#ifdef PROFILE_STAGES
+enum { STAGES = 6 };
+struct DialogueScope { double start; int stage, parent; };
+static double stage_time[STAGES];
+static int profile_stages, parent_stage = -1;
+
+struct DialogueScope dialogue_stage_enter(int stage)
+{
+    if (!profile_stages)
+        return (struct DialogueScope) {0, -1, -1};
+    struct DialogueScope scope = {timestamp(0), stage, parent_stage};
+    parent_stage = stage;
+    return scope;
+}
+
+void dialogue_stage_finish(struct DialogueScope *scope)
+{
+    if (scope->stage < 0)
+        return;
+    double elapsed = timestamp(0) - scope->start;
+    stage_time[scope->stage] += elapsed;
+    if (scope->parent >= 0)
+        stage_time[scope->parent] -= elapsed;
+    parent_stage = scope->parent;
+}
+#endif
 
 static int compare(const void *a, const void *b)
 {
@@ -223,6 +252,7 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
         second->Duration = 0;
     }
     double wall[SAMPLES], cpu[SAMPLES], compose[SAMPLES];
+    double render_sum = 0;
     uint64_t hash = UINT64_C(14695981039346656037);
 #ifdef COUNT_ALLOCATIONS
     allocations = bytes = 0;
@@ -236,6 +266,9 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
 #endif
 #ifdef COUNT_ALLOCATIONS
         count_allocations = !verify && i >= 0;
+#endif
+#ifdef PROFILE_STAGES
+        profile_stages = !verify && i >= 0;
 #endif
         double cpu_start = timestamp(1);
         double start = timestamp(0);
@@ -251,6 +284,9 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
             legacy = ass_render_frame(renderer, track, 500, NULL);
         double rendered = timestamp(0);
         double cpu_end = timestamp(1);
+#ifdef PROFILE_STAGES
+        profile_stages = 0;
+#endif
 #ifdef COUNT_ALLOCATIONS
         count_allocations = 0;
 #endif
@@ -276,6 +312,7 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
 #endif
         if (i >= 0 && !verify) {
             wall[i] = rendered - start;
+            render_sum += wall[i];
             cpu[i] = cpu_end - cpu_start;
             compose[i] = composed - compose_start;
         }
@@ -300,6 +337,16 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
         printf(",%.3f,%.3f", (double) allocations / SAMPLES, (double) bytes / SAMPLES);
 #else
         printf(",,");
+#endif
+#ifdef PROFILE_STAGES
+        for (int stage = 0; stage < STAGES; stage++) {
+            printf(",%.3f", stage_time[stage] / SAMPLES);
+            render_sum -= stage_time[stage];
+            stage_time[stage] = 0;
+        }
+        printf(",%.3f", render_sum / SAMPLES);
+#else
+        (void) render_sum;
 #endif
         putchar('\n');
     }
@@ -334,8 +381,14 @@ int main(int argc, char **argv)
         }
     int verify = !strcmp(argv[1], "verify");
     int mode = !strcmp(argv[2], "rgba") ? RGBA : !strcmp(argv[2], "auto") ? AUTO : LEGACY;
-    if (!verify)
-        puts("api,height,workload,median_us,p95_us,p99_us,cpu_median,cpu_p95,cpu_p99,composition_median_us,composition_p95_us,composition_p99_us,allocations,bytes");
+    if (!verify) {
+        fputs("api,height,workload,median_us,p95_us,p99_us,cpu_median,cpu_p95,cpu_p99,"
+              "composition_median_us,composition_p95_us,composition_p99_us,allocations,bytes", stdout);
+#ifdef PROFILE_STAGES
+        fputs(",parsing_us,shaping_us,layout_us,raster_us,mask_paint_us,rgba_paint_us,other_us", stdout);
+#endif
+        putchar('\n');
+    }
     const int heights[] = {720, 1080, 2160};
     for (int i = 0; i < 3; i++)
         for (int kind = 0; kind < (verify ? WORKLOADS : UNCHANGED + 1); kind++)
