@@ -172,6 +172,7 @@ typedef struct ass_image_rgba_priv {
     size_t blend_alloc_size;
     int blend_stride;
     ASS_BlendMode blend_mode;
+    ComposeNormalRowFunc *compose_normal_row;
     PositionedAlphaMask *positioned_alpha_mask;
 #ifndef NDEBUG
     uint64_t magic;

@@ -169,6 +169,7 @@ BitmapEngine ass_bitmap_engine_init(unsigned mask)
 
 #if CONFIG_ASM
     unsigned flags = ass_get_cpu_flags(mask);
+    engine.compose_normal_row = ass_select_compose_normal_row(flags);
 #if ARCH_X86
     if (flags & ASS_CPU_FLAG_X86_AVX2) {
         ALL_PROTOTYPES(32, avx2)

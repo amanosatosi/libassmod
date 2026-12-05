@@ -44,6 +44,19 @@ def build_report(directory):
         "per render call from a separate static libass run. Dynamic dependency "
         "allocations are excluded. Composition is measured separately on initialized BGRA memory.",
     ]
+    scalar = rows(directory / "optimized.rgba.scalar-reference.csv")
+    lines += [
+        "", "## BGRA composition at 1080p", "",
+        "| Workload | Original native ms | Optimized native ms | Scalar source-over reference ms |",
+        "|---|---:|---:|---:|",
+    ]
+    for workload in ("english", "typing", "burmese+japanese"):
+        case = ("1080", workload)
+        original = data["Original RGBA"][case]["composition_median_us"] / 1000
+        optimized = data["Optimized RGBA"][case]["composition_median_us"] / 1000
+        reference = float(scalar[case]["composition_median_us"]) / 1000
+        lines.append(f"| {workload} | {original:.4f} | {optimized:.4f} | {reference:.4f} |")
+    lines.extend(["", "The scalar reference composites clipped ordinary tiles without API preflight."])
     for case, upstream in data["Upstream 0.17.5"].items():
         lines += [
             "", f"## {case[1]} at {case[0]}p", "",

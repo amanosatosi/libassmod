@@ -112,6 +112,7 @@ jobs:
               revision=${revisions[(offset + round - 1) % 5]}
               apis=(legacy rgba auto)
               if [[ $revision == upstream ]]; then apis=(legacy); fi
+              if [[ $revision == baseline-* ]]; then apis=(rgba); fi
               for api in "${apis[@]}"; do
                 taskset -c "$affinity" "build-$revision/dialogue-timing" timing "$api" "${fonts[@]}" \
                   > "latency-results/$revision.$api.$round.csv"
@@ -124,10 +125,13 @@ jobs:
               done
             done
           done
+          taskset -c "$affinity" build-optimized/dialogue-timing scalar rgba "${fonts[@]}" \
+            > latency-results/optimized.rgba.scalar-reference.csv
       - name: Compare pixels and summarize latency
         run: |
           python .github/scripts/dialogue-latency.py latency-results
           cat latency-results/report.md >> "$GITHUB_STEP_SUMMARY"
+          sed -n '/^## BGRA composition/,/^## english at 720p/p' latency-results/report.md
           for api in legacy rgba auto; do
             diff -u "latency-results/baseline.$api.hash" "latency-results/optimized.$api.hash"
           done

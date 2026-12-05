@@ -17,7 +17,7 @@
 enum { SAMPLES = 600, WARMUP = 60 };
 enum { LEGACY, RGBA, AUTO };
 enum { ENGLISH, JAPANESE, BURMESE, BOTH, TYPING, COLOR, POSITION,
-       SIZE, BORDER, SHADOW, UNCHANGED, CLIPPED, KARAOKE, MIXED, WORKLOADS };
+       FONT_SIZE, BORDER, SHADOW, UNCHANGED, CLIPPED, KARAOKE, MIXED, WORKLOADS };
 
 static const char *const names[] = {
     "english", "japanese", "burmese", "burmese+japanese", "typing",
@@ -161,7 +161,7 @@ static void set_text(char *text, int kind, int i)
                  (unsigned) ((i * 87211) & 0xffffff), (unsigned) (i % 128), english);
         break;
     case POSITION: snprintf(text, 256, "{\\pos(%d,620)}%s", 610 + step, english); break;
-    case SIZE: snprintf(text, 256, "{\\fs%d}%s", 35 + step, english); break;
+    case FONT_SIZE: snprintf(text, 256, "{\\fs%d}%s", 35 + step, english); break;
     case BORDER: snprintf(text, 256, "{\\bord%.1f}%s", 1 + step * 0.2, english); break;
     case SHADOW: snprintf(text, 256, "{\\shad%.1f}%s", 1 + step * 0.2, english); break;
     case CLIPPED: strcpy(text, "{\\iclip(571,640,710,675)\\1a&H77&}See you tomorrow."); break;
@@ -200,6 +200,24 @@ static uint64_t hash_rgba(uint64_t hash, ASS_ImageRGBA *image)
     }
     return hash;
 }
+
+/* Scalar source-over reference for the ordinary, already clipped RGBA tiles
+ * in the timing workloads. Run without tile validation or sidecar dispatch. */
+static void compose_rgba_reference(ASS_ImageRGBA *image, uint8_t *frame, int stride)
+{
+    for (; image; image = image->next)
+        for (int y = 0; y < image->h; y++) {
+            const uint8_t *src = image->rgba + (size_t) y * image->stride;
+            uint8_t *dst = frame + (size_t) (image->dst_y + y) * stride + image->dst_x * 4;
+            for (int x = 0; x < image->w; x++, src += 4, dst += 4) {
+                unsigned inv = 255 - src[3];
+                dst[0] = src[2] + dst[0] * inv / 255;
+                dst[1] = src[1] + dst[1] * inv / 255;
+                dst[2] = src[0] + dst[2] * inv / 255;
+                dst[3] = 0;
+            }
+        }
+}
 #endif
 
 static void compose_legacy(ASS_Image *image, uint8_t *frame, int stride)
@@ -224,8 +242,11 @@ static void compose_legacy(ASS_Image *image, uint8_t *frame, int stride)
 }
 
 static int run(ASS_Library *library, int mode, int kind, int width, int height,
-               int verify)
+               int verify, int scalar)
 {
+#ifndef MANGETSU
+    (void) scalar;
+#endif
     ASS_Renderer *renderer = ass_renderer_init(library);
     char header[sizeof(script)];
     memcpy(header, script, sizeof(script));
@@ -301,7 +322,9 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
         double compose_start = timestamp(0);
 #ifdef MANGETSU
         if (rgba) {
-            if (ass_composite_images_bgra(rgba, frame, width, height, width * 4))
+            if (scalar)
+                compose_rgba_reference(rgba, frame, width * 4);
+            else if (ass_composite_images_bgra(rgba, frame, width, height, width * 4))
                 return 0;
         } else
 #endif
@@ -380,6 +403,7 @@ int main(int argc, char **argv)
             return 1;
         }
     int verify = !strcmp(argv[1], "verify");
+    int scalar = !strcmp(argv[1], "scalar");
     int mode = !strcmp(argv[2], "rgba") ? RGBA : !strcmp(argv[2], "auto") ? AUTO : LEGACY;
     if (!verify) {
         fputs("api,height,workload,median_us,p95_us,p99_us,cpu_median,cpu_p95,cpu_p99,"
@@ -392,7 +416,7 @@ int main(int argc, char **argv)
     const int heights[] = {720, 1080, 2160};
     for (int i = 0; i < 3; i++)
         for (int kind = 0; kind < (verify ? WORKLOADS : UNCHANGED + 1); kind++)
-            if (!run(library, mode, kind, heights[i] * 16 / 9, heights[i], verify)) {
+            if (!run(library, mode, kind, heights[i] * 16 / 9, heights[i], verify, scalar)) {
                 fprintf(stderr, "%s at %dp failed\n", names[kind], heights[i]);
                 return 1;
             }

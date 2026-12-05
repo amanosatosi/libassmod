@@ -89,6 +89,50 @@ static bool test_subtract_operand_order(void)
     return ok;
 }
 
+static bool test_normal_composition(ASS_Renderer *renderer)
+{
+    enum { W = 259, H = 4 };
+    ASS_ImageRGBA *image = ass_rgba_image_alloc(renderer, 258, H + 1, -1, -1,
+        IMAGE_TYPE_CHARACTER, ASS_RGBA_OWNER_CALLER, "normal composition test");
+    if (!image)
+        return false;
+
+    uint8_t source[H + 1][258][4];
+    for (int y = 0; y <= H; y++) {
+        for (int x = 0; x < 258; x++) {
+            uint8_t *pixel = source[y][x];
+            pixel[3] = (uint8_t) (x - 1);
+            for (int c = 0; c < 3; c++)
+                pixel[c] = (uint8_t) ((17 * x + 59 * c + y * 73) & 255) * pixel[3] / 255;
+        }
+        memcpy(image->rgba + (size_t) y * image->stride, source[y], sizeof(source[y]));
+    }
+    bool ok = true;
+    for (int preserve = 0; preserve < 2; preserve++) {
+        uint8_t frame[H][W][4], expected[H][W][4];
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint8_t *out = frame[y][x], *ref = expected[y][x];
+                for (int c = 0; c < 4; c++)
+                    ref[c] = out[c] = (uint8_t) (x * 29 + y * 13 + c * 41);
+                if (x < 257) {
+                    const uint8_t *src = source[y + 1][x + 1];
+                    for (int c = 0; c < 3; c++)
+                        ref[c] = src[2 - c] + out[c] * (255 - src[3]) / 255;
+                    if (!preserve)
+                        ref[3] = 0;
+                }
+            }
+        int error = preserve ?
+            ass_composite_images_bgra_preserve_alpha(image, &frame[0][0][0], W, H, W * 4) :
+            ass_composite_images_bgra(image, &frame[0][0][0], W, H, W * 4);
+        ok &= expect(!error && !memcmp(frame, expected, sizeof(frame)),
+                     "normal composition changed clipping, rounding or destination alpha");
+    }
+    ass_free_images_rgba(image);
+    return ok;
+}
+
 static char *make_script(const char *tags)
 {
     static const char prefix[] =
@@ -286,6 +330,7 @@ int main(void)
     ass_set_fonts(renderer, NULL, "sans-serif",
                   ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
     ok &= test_flat_rgba_paint(library, renderer);
+    ok &= test_normal_composition(renderer);
     ok &= test_subtract_render(library, renderer);
 
     static const char *numeric[] = {

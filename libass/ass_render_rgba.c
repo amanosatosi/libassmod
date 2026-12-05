@@ -23,6 +23,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#if CONFIG_ASM && ARCH_X86 && (defined(__SSE2__) || defined(_M_X64) || \
+                              (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define COMPOSE_BGRA_SSE2 1
+#elif CONFIG_ASM && ARCH_AARCH64 && (defined(__ARM_NEON) || defined(_M_ARM64))
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <arm64_neon.h>
+#else
+#include <arm_neon.h>
+#endif
+#define COMPOSE_BGRA_NEON 1
+#endif
+
 #ifndef NDEBUG
 #include "ass_debug_lock.h"
 #endif
@@ -469,6 +482,7 @@ ASS_ImageRGBA *ass_rgba_image_alloc(ASS_Renderer *priv, int w, int h,
     img->blend_alloc_size = 0;
     img->blend_stride = 0;
     img->blend_mode = ASS_BLEND_NORMAL;
+    img->compose_normal_row = priv->engine.compose_normal_row;
     img->positioned_alpha_mask = NULL;
     ass_aligned_retag(buffer, ASS_ALIGNED_ALLOC_RGBA_IMAGE, img,
                       allocation_site);
@@ -1138,6 +1152,98 @@ static void compose_normal_row(const uint8_t *src, uint8_t *out,
     }
 }
 
+#if defined(COMPOSE_BGRA_SSE2) || defined(COMPOSE_BGRA_NEON)
+static bool overlapping_row(const uint8_t *src, const uint8_t *out, int width)
+{
+    uintptr_t s = (uintptr_t) src, d = (uintptr_t) out;
+    return (s < d ? d - s : s - d) < (size_t) width * 4;
+}
+#endif
+
+#ifdef COMPOSE_BGRA_SSE2
+static inline __m128i compose_words_sse2(__m128i src, __m128i dst)
+{
+    __m128i mask = _mm_set1_epi16(255), one = _mm_set1_epi16(1);
+    __m128i alpha = _mm_shufflelo_epi16(src, 0xff);
+    alpha = _mm_shufflehi_epi16(alpha, 0xff);
+    __m128i product = _mm_mullo_epi16(dst, _mm_sub_epi16(mask, alpha));
+    // All products are <= 65025. This is floor(product / 255).
+    product = _mm_add_epi16(product, one);
+    product = _mm_srli_epi16(_mm_add_epi16(product, _mm_srli_epi16(product, 8)), 8);
+    return _mm_and_si128(_mm_add_epi16(src, product), mask);
+}
+
+static void compose_normal_row_sse2(const uint8_t *src, uint8_t *out,
+                                    int width, uint8_t alpha_mask)
+{
+    if (!overlapping_row(src, out, width)) {
+        __m128i zero = _mm_setzero_si128();
+        __m128i red_blue = _mm_set1_epi32(0x00ff00ff);
+        __m128i rgb = _mm_set1_epi32(0x00ffffff);
+        __m128i alpha = _mm_set1_epi32((int) ((uint32_t) alpha_mask << 24));
+        for (; width >= 4; width -= 4, src += 16, out += 16) {
+            __m128i color = _mm_loadu_si128((const __m128i *) src);
+            __m128i dst = _mm_loadu_si128((const __m128i *) out);
+            __m128i rb = _mm_and_si128(color, red_blue);
+            color = _mm_or_si128(_mm_andnot_si128(red_blue, color),
+                _mm_or_si128(_mm_slli_epi32(rb, 16), _mm_srli_epi32(rb, 16)));
+            __m128i lo = compose_words_sse2(_mm_unpacklo_epi8(color, zero),
+                                            _mm_unpacklo_epi8(dst, zero));
+            __m128i hi = compose_words_sse2(_mm_unpackhi_epi8(color, zero),
+                                            _mm_unpackhi_epi8(dst, zero));
+            __m128i blended = _mm_packus_epi16(lo, hi);
+            _mm_storeu_si128((__m128i *) out,
+                _mm_or_si128(_mm_and_si128(blended, rgb), _mm_and_si128(dst, alpha)));
+        }
+    }
+    compose_normal_row(src, out, width, alpha_mask);
+}
+#endif
+
+#ifdef COMPOSE_BGRA_NEON
+static inline uint8x8_t compose_bytes_neon(uint8x8_t src, uint8x8_t dst, uint8x8_t inv_alpha)
+{
+    uint16x8_t product = vaddq_u16(vmull_u8(dst, inv_alpha), vdupq_n_u16(1));
+    uint8x8_t scaled = vshrn_n_u16(vaddq_u16(product, vshrq_n_u16(product, 8)), 8);
+    return vadd_u8(src, scaled);
+}
+
+static void compose_normal_row_neon(const uint8_t *src, uint8_t *out,
+                                    int width, uint8_t alpha_mask)
+{
+    if (!overlapping_row(src, out, width)) {
+        const uint8x16_t bgra = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+        const uint8x16_t replicate_a = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
+        const uint8x16_t rgb = {255, 255, 255, 0, 255, 255, 255, 0,
+                                255, 255, 255, 0, 255, 255, 255, 0};
+        uint8x16_t alpha = vandq_u8(vmvnq_u8(rgb), vdupq_n_u8(alpha_mask));
+        for (; width >= 4; width -= 4, src += 16, out += 16) {
+            uint8x16_t color = vld1q_u8(src), dst = vld1q_u8(out);
+            uint8x16_t inv = vmvnq_u8(vqtbl1q_u8(color, replicate_a));
+            color = vqtbl1q_u8(color, bgra);
+            uint8x16_t blended = vcombine_u8(
+                compose_bytes_neon(vget_low_u8(color), vget_low_u8(dst), vget_low_u8(inv)),
+                compose_bytes_neon(vget_high_u8(color), vget_high_u8(dst), vget_high_u8(inv)));
+            vst1q_u8(out, vorrq_u8(vandq_u8(blended, rgb), vandq_u8(dst, alpha)));
+        }
+    }
+    compose_normal_row(src, out, width, alpha_mask);
+}
+#endif
+
+ComposeNormalRowFunc *ass_select_compose_normal_row(unsigned flags)
+{
+#ifdef COMPOSE_BGRA_SSE2
+    if (flags & ASS_CPU_FLAG_X86_SSE2)
+        return compose_normal_row_sse2;
+#elif defined(COMPOSE_BGRA_NEON)
+    if (flags & ASS_CPU_FLAG_ARM_NEON)
+        return compose_normal_row_neon;
+#endif
+    (void) flags;
+    return NULL;
+}
+
 static int composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
                                  int width, int height, int stride,
                                  uint8_t alpha_mask)
@@ -1207,8 +1313,11 @@ static int composite_images_bgra(ASS_ImageRGBA *img, uint8_t *dst,
         }
 
         if (mode == ASS_BLEND_NORMAL) {
+            ComposeNormalRowFunc *compose_row = priv->compose_normal_row;
+            if (!compose_row || x1 - x0 < 16)
+                compose_row = compose_normal_row;
             for (int y = y0; y < y1; y++)
-                compose_normal_row(rgba + (size_t) (y - y0) * cur->stride,
+                compose_row(rgba + (size_t) (y - y0) * cur->stride,
                     dst + (ptrdiff_t) y * stride + (size_t) x0 * 4, x1 - x0, alpha_mask);
             continue;
         }
