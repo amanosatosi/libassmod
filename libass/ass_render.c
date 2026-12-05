@@ -4084,7 +4084,6 @@ init_render_context(RenderContext *state, ASS_Event *event, bool chat_enabled)
     state->column_group = 0;
     state->column_row = 0;
     state->column_index = 0;
-    state->column_base_style = (ColumnStyleState) {0};
     state->colorcode_parse = false;
     state->effect_type = EF_NONE;
     state->effect_timing = 0;
@@ -4598,7 +4597,6 @@ static void free_render_context(RenderContext *state)
     state->column_group = 0;
     state->column_row = 0;
     state->column_index = 0;
-    state->column_base_style = (ColumnStyleState) {0};
     free(state->pos_transforms);
     state->pos_transforms = NULL;
     state->n_pos_transforms = 0;
@@ -10292,11 +10290,12 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 current_info->image = NULL;
 
                 current_info->bitmap_count = current_info->max_bitmap_count = 0;
-                current_info->bitmaps = malloc(MAX_SUB_BITMAPS_INITIAL * sizeof(BitmapRef));
+                int capacity = FFMIN(length - i, MAX_SUB_BITMAPS_INITIAL);
+                current_info->bitmaps = malloc((size_t) capacity * sizeof(BitmapRef));
                 if (!current_info->bitmaps)
                     continue;
 
-                current_info->max_bitmap_count = MAX_SUB_BITMAPS_INITIAL;
+                current_info->max_bitmap_count = capacity;
                 current_info->has_distortion = false;
                 current_info->temp_image = NULL;
                 current_info->owned_source_image = NULL;
@@ -13721,6 +13720,7 @@ int ass_render_frame_events(ASS_Renderer *renderer, bool rgba)
         ASS_Event *event = renderer->eimg[i].event;
         unsigned groups = renderer->eimg[i].column_mask;
         EventImages *output = &renderer->eimg[rendered];
+        renderer->next_active_event = i + 1 < active ? renderer->eimg[i + 1].event : NULL;
         renderer->deferred_rgba_events = rendered;
         memset(output, 0, sizeof(*output));
         if (render_frame_event(&renderer->state, event, groups, output,
@@ -13730,6 +13730,7 @@ int ass_render_frame_events(ASS_Renderer *renderer, bool rgba)
             rendered++;
         }
     }
+    renderer->next_active_event = NULL;
     /* An unmaterialized prefix here means every painted event was a
      * compatible solid-mask event. Its legacy list is already complete. */
     renderer->defer_rgba = false;

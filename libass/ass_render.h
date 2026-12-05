@@ -1170,6 +1170,7 @@ struct ass_renderer {
     /* Private, frame-local diagnostics and reference-path controls. */
     struct repeated_event_geometry *repeated_geometry;
     bool may_reuse_event_geometry;
+    const ASS_Event *next_active_event;
     bool debug_disable_event_reuse;
     bool debug_keep_transparent_images;
     struct {

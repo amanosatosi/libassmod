@@ -33,6 +33,14 @@ foreach ($config in $configurations) {
         Where-Object { $_.Name -match '^(lib)?ass([.-][^.]+)?\.lib$' } |
         Select-Object -First 1
     if (!$importLibrary) { throw "Missing DLL import library in $binaryDirectory" }
+    $dll = Get-ChildItem $binaryDirectory -File -Filter 'ass*.dll' | Select-Object -First 1
+    if (!$dll) { throw "Missing DLL in $binaryDirectory" }
+    $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($dll.FullName))
+    $hasRegistry = $binary.Contains('Invalid RGBA aligned free/ownership operation:')
+    if ($hasRegistry -ne ($config.Assert -eq 'false')) {
+        throw "Unexpected debug registry presence in $($config.Label)"
+    }
+    Write-Host "$($config.Label), RGBA debug registry present: $hasRegistry"
     $source = if ($config.Type) { 'latency-baseline/libass' } else { 'libass' }
     $config.Exe = Join-Path $binaryDirectory 'dialogue-latency.exe'
     $obj = Join-Path $binaryDirectory 'dialogue-latency.obj'

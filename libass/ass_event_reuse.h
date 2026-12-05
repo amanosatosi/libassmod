@@ -189,6 +189,16 @@ static void repeated_glyph_key(RepeatedGlyphKey *dst, const GlyphInfo *src)
     }
 }
 
+static const char *dialogue_body(const char *text)
+{
+    while (text && *text == '{') {
+        text = strchr(text + 1, '}');
+        if (text)
+            text++;
+    }
+    return text;
+}
+
 static bool repeated_geometry_lookup(RenderContext *state)
 {
     ASS_Renderer *priv = state->renderer;
@@ -214,6 +224,15 @@ static bool repeated_geometry_lookup(RenderContext *state)
         }
     }
     ass_clear_repeated_geometry(priv);
+    /* The memo can only serve an adjacent event. Avoid constructing it for
+     * unrelated dialogue while retaining parsed-key verification on hits. */
+    const ASS_Event *next = priv->next_active_event;
+    if (!next)
+        return false;
+    const char *body = dialogue_body(state->event->Text);
+    const char *next_body = dialogue_body(next->Text);
+    if (!next_body || strcmp(body, next_body))
+        return false;
     size_t limit = FFMIN((size_t) (2 * MEGABYTE),
                          priv->cache.composite_max_size / 16);
     if (limit <= sizeof(*memo) ||
