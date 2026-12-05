@@ -1012,8 +1012,9 @@ release:
     return fingerprint;
 }
 
-ASS_ImageRGBA *ass_render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
-                                     long long now, int *detect_change)
+static ASS_ImageRGBA *render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
+                                       long long now, int *detect_change,
+                                       bool automatic)
 {
     ASS_ImageRGBA *rgba_root = NULL;
     ASS_ImageRGBA **rgba_tail = &rgba_root;
@@ -1024,6 +1025,7 @@ ASS_ImageRGBA *ass_render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
         return NULL;
     }
 
+    priv->defer_rgba = automatic;
     int cnt = ass_render_frame_events(priv, true);
 
     if (cnt > 0)
@@ -1088,7 +1090,7 @@ ASS_ImageRGBA *ass_render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
     ass_frame_unref(priv->prev_images_root);
     priv->prev_images_root = NULL;
 
-    if (!rgba_root && priv->images_root && !priv->frame_needs_rgba)
+    if (!automatic && !rgba_root && priv->images_root && !priv->frame_needs_rgba)
         rgba_root = convert_images_to_rgba(priv, priv->images_root);
 
     if (track->parser_priv->prune_delay >= 0)
@@ -1097,6 +1099,27 @@ ASS_ImageRGBA *ass_render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
     ass_rgba_images_set_owner(rgba_root, ASS_RGBA_OWNER_CALLER,
                               "frame result return");
     return rgba_root;
+}
+
+ASS_ImageRGBA *ass_render_frame_rgba(ASS_Renderer *priv, ASS_Track *track,
+                                     long long now, int *detect_change)
+{
+    return render_frame_rgba(priv, track, now, detect_change, false);
+}
+
+ASS_RenderResult ass_render_frame_auto(ASS_Renderer *priv, ASS_Track *track,
+                                       long long now, int *detect_change)
+{
+    ASS_ImageRGBA *rgba = render_frame_rgba(priv, track, now, detect_change, true);
+    ASS_RenderResult result = {0};
+    result.imgs = priv ? priv->images_root : NULL;
+    if (priv && priv->frame_needs_rgba) {
+        result.use_rgba = 1;
+        result.imgs_rgba = rgba;
+    } else {
+        ass_free_images_rgba(rgba);
+    }
+    return result;
 }
 
 void ass_free_images_rgba(ASS_ImageRGBA *img)

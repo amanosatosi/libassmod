@@ -162,6 +162,9 @@ jobs:
           $tests = if (('${{ inputs.gradient_direction }}' -eq 'true' -or '${{ github.event.head_commit.message }}' -match 'Gradient-Direction-CI')) { 'enabled' } else { 'disabled' }
           meson setup $env:BUILD_DIR `
             --prefix="$install" `
+            --buildtype=release `
+            -Db_ndebug=true `
+            -Ddebug=true `
             -Ddefault_library=shared `
             -Db_vscrt=mt `
             -Dfontconfig=disabled `
@@ -172,6 +175,12 @@ jobs:
             -Dcheckasm=disabled `
             -Dc_args="$inc" `
             -Dc_link_args="$link"
+          if ($LASTEXITCODE) { throw 'Meson setup failed' }
+          $commands = Get-Content (Join-Path $env:BUILD_DIR 'compile_commands.json') -Raw | ConvertFrom-Json
+          $rgba = $commands | Where-Object { $_.file -match '[/\\]ass_render_rgba\.c$' }
+          if (!$rgba -or $rgba.command -notmatch '[/\-]DNDEBUG(\s|$)') {
+            throw 'Production RGBA compilation must define NDEBUG'
+          }
 
       - name: Build
         run: |

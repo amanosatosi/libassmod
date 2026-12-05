@@ -17,12 +17,12 @@
 enum { SAMPLES = 600, WARMUP = 60 };
 enum { LEGACY, RGBA, AUTO };
 enum { ENGLISH, JAPANESE, BURMESE, BOTH, TYPING, COLOR, POSITION,
-       SIZE, BORDER, SHADOW, UNCHANGED, CLIPPED, KARAOKE, WORKLOADS };
+       SIZE, BORDER, SHADOW, UNCHANGED, CLIPPED, KARAOKE, MIXED, WORKLOADS };
 
 static const char *const names[] = {
     "english", "japanese", "burmese", "burmese+japanese", "typing",
     "color+alpha", "position", "font-size", "border", "shadow", "unchanged",
-    "clipped", "karaoke",
+    "clipped", "karaoke", "mixed",
 };
 static const char script[] =
     "[Script Info]\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n"
@@ -214,8 +214,14 @@ static int run(ASS_Library *library, int mode, int kind, int width, int height,
     set_text(text_second, JAPANESE, 0);
     event->Text = text;
     second->Text = text_second;
-    if (kind != BOTH)
+    if (kind == MIXED) {
+        strcpy(text_second, "{\\2bs3\\2bgrd(45,&HFF0000&,&H0000FF&)\\1grd(45,&HFFFFFF&,&H0044FF&)}Gradient");
+        /* Force the second rendered event to paint first after collision. */
+        event->ReadOrder = 1;
+        second->ReadOrder = 0;
+    } else if (kind != BOTH) {
         second->Duration = 0;
+    }
     double wall[SAMPLES], cpu[SAMPLES], compose[SAMPLES];
     uint64_t hash = UINT64_C(14695981039346656037);
 #ifdef COUNT_ALLOCATIONS

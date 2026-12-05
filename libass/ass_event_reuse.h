@@ -115,7 +115,8 @@ static bool repeated_override_block(const char *p, const char *end,
 static bool repeated_event_eligible(RenderContext *state)
 {
     ASS_Event *event = state->event;
-    if (state->renderer->debug_disable_event_reuse ||
+    if (!state->renderer->may_reuse_event_geometry ||
+        state->renderer->debug_disable_event_reuse ||
         (event->Name && *event->Name) || (event->Effect && *event->Effect) ||
         state->renderer->track->colorcode.n_actors ||
         state->renderer->track->colorcode.has_applied_styles ||

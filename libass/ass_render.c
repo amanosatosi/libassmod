@@ -842,7 +842,83 @@ static inline GradientBorderSample sample_border_depth(const BorderDepthMap *map
     };
 }
 
-static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
+static void paint_solid_rgba(ASS_Renderer *renderer, ASS_ImageRGBA *img,
+                            const uint8_t *mask, int stride, int w, int h,
+                            uint32_t color, int layer)
+{
+    unsigned r = _r(color), g = _g(color), b = _b(color), opacity = 255 - _a(color);
+    SolidRgbaTable *table = &renderer->solid_rgba[layer];
+    bool use_table = (table->valid && table->color == color) || (int64_t) w * h >= 256;
+    if (use_table && (!table->valid || table->color != color)) {
+        for (unsigned i = 0; i < 256; i++) {
+            unsigned a = i * opacity / 255;
+            table->pixels[i][0] = r * a / 255;
+            table->pixels[i][1] = g * a / 255;
+            table->pixels[i][2] = b * a / 255;
+            table->pixels[i][3] = a;
+        }
+        table->color = color;
+        table->valid = true;
+    }
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src = mask + (size_t) y * stride;
+        uint8_t *dst = img->rgba + (size_t) y * img->stride;
+        if (use_table) {
+            for (int x = 0; x < w; x++, dst += 4)
+                memcpy(dst, table->pixels[src[x]], 4);
+        } else {
+            for (int x = 0; x < w; x++, dst += 4) {
+                unsigned a = src[x] * opacity / 255;
+                dst[0] = r * a / 255;
+                dst[1] = g * a / 255;
+                dst[2] = b * a / 255;
+                dst[3] = a;
+            }
+        }
+        if (w < img->w)
+            memset(dst, 0, (size_t) (img->w - w) * 4);
+    }
+    for (int y = h; y < img->h; y++)
+        memset(img->rgba + (size_t) y * img->stride, 0, (size_t) img->w * 4);
+}
+
+static bool is_solid_rgba(const CombinedBitmapInfo *info, int layer)
+{
+    return info->blend_mode == ASS_BLEND_NORMAL &&
+        !info->image_fill.layer[layer].enabled &&
+        !info->gradient.layer[layer].color_enabled &&
+        !info->gradient.layer[layer].alpha_enabled &&
+        !info->mangetsu_gradient.layer[layer].active &&
+        !info->mangetsu_gradient.alpha[layer].active &&
+        (layer == 3 || info->from_drawing || (!info->pattern.propagate_polka &&
+         !info->pattern.polka_face[layer].has_color));
+}
+
+static void materialize_deferred_rgba(ASS_Renderer *renderer)
+{
+    if (!renderer->defer_rgba)
+        return;
+    renderer->defer_rgba = false;
+    for (int i = 0; i < renderer->deferred_rgba_events; i++) {
+        EventImages *event = &renderer->eimg[i];
+        ASS_ImageRGBA **tail = &event->imgs_rgba;
+        for (ASS_Image *mask = event->imgs; mask; mask = mask->next) {
+            const ASS_ImagePriv *solid = (const ASS_ImagePriv *) mask;
+            ASS_ImageRGBA *img = ass_rgba_image_alloc(renderer, mask->w, mask->h,
+                mask->dst_x, mask->dst_y, mask->type, ASS_RGBA_OWNER_EVENT,
+                "rendered glyph tile");
+            if (!img)
+                continue;
+            paint_solid_rgba(renderer, img, mask->bitmap, mask->stride,
+                solid->solid_rgba_width, solid->solid_rgba_height,
+                solid->solid_rgba_color, solid->solid_rgba_layer);
+            *tail = img;
+            tail = &img->next;
+        }
+    }
+}
+
+static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state, ASS_Image *legacy,
                                          CombinedBitmapInfo *info,
                                          const uint8_t *mask, int w, int h,
                                          int stride, int dst_x, int dst_y,
@@ -852,6 +928,28 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
                                          int layer, unsigned type)
 {
     ASS_Renderer *render_priv = state->renderer;
+    if (full_w <= 0)
+        full_w = w;
+    if (full_h <= 0)
+        full_h = h;
+    bool solid = layer >= 0 && layer < 4 && is_solid_rgba(info, layer);
+    int valid_w = 0, valid_h = 0;
+    uint32_t solid_color = 0;
+    if (solid) {
+        solid_color = info->base_c[layer];
+        ass_apply_fades(&solid_color, info->fade, info->fade_color);
+        valid_w = FFMIN((int64_t) w, FFMAX((int64_t) full_w - src_x, 0));
+        valid_h = FFMIN((int64_t) h, FFMAX((int64_t) full_h - src_y, 0));
+    }
+    if (render_priv->defer_rgba) {
+        assert(solid);
+        ASS_ImagePriv *pending = (ASS_ImagePriv *) legacy;
+        pending->solid_rgba_color = solid_color;
+        pending->solid_rgba_width = valid_w;
+        pending->solid_rgba_height = valid_h;
+        pending->solid_rgba_layer = layer;
+        return NULL;
+    }
     ASS_ImageRGBA *img =
         ass_rgba_image_alloc(render_priv, w, h, dst_x, dst_y, type,
                              ASS_RGBA_OWNER_EVENT, "rendered glyph tile");
@@ -859,6 +957,10 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
         return NULL;
     if (info->positioned_alpha_mask && (!info->box_surface || type == IMAGE_TYPE_CHARACTER))
         ass_rgba_image_set_positioned_alpha(img, info->positioned_alpha_mask);
+    if (solid) {
+        paint_solid_rgba(render_priv, img, mask, stride, valid_w, valid_h, solid_color, layer);
+        return img;
+    }
     int rgba_stride = img->stride;
     uint8_t *rgba = img->rgba;
     uint8_t *blend_rgb = NULL;
@@ -873,10 +975,6 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
         memset(blend_rgb, 0, rgba_priv->blend_alloc_size);
     }
 
-    if (full_w <= 0)
-        full_w = w;
-    if (full_h <= 0)
-        full_h = h;
     subpix_x &= 7;
     subpix_y &= 7;
     int64_t denom_w = (full_w > 1) ? (int64_t) (full_w - 1) : 0;
@@ -1340,7 +1438,7 @@ static ASS_Image **render_vertical_karaoke_rect(RenderContext *state,
         tail = &img->next;
         if (rgba_tail)
             append_rgba_tail(rgba_tail,
-                render_bitmap_rgba(state, combined, buffer, w, h, stride,
+                render_bitmap_rgba(state, img, combined, buffer, w, h, stride,
                     dst_x + part.x0, dst_y + part.y0, part.x0, part.y0,
                     bm->logical_w, bm->logical_h, rgba_sub_x, rgba_sub_y,
                     layer, type));
@@ -1423,7 +1521,7 @@ static ASS_Image **render_curved_karaoke_rect(RenderContext *state,
         tail = &img->next;
         if (rgba_tail)
             append_rgba_tail(rgba_tail,
-                render_bitmap_rgba(state, combined, buffer, w, h, stride,
+                render_bitmap_rgba(state, img, combined, buffer, w, h, stride,
                     dst_x + rect.x0, dst_y + rect.y0, rect.x0, rect.y0,
                     bm->logical_w, bm->logical_h, rgba_sub_x, rgba_sub_y,
                     layer, type));
@@ -1592,7 +1690,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
                 tail = &img->next;
                 if (rgba_tail) {
                     append_rgba_tail(rgba_tail,
-                                     render_bitmap_rgba(state, combined,
+                                     render_bitmap_rgba(state, img, combined,
                                      sub_buf, sub_w, sub_h, sub_stride,
                                      dst_x + r[j].x0, dst_y + r[j].y0,
                                      r[j].x0, r[j].y0,
@@ -1631,7 +1729,7 @@ static ASS_Image **render_glyph_i(RenderContext *state,
                 tail = &img->next;
                 if (rgba_tail) {
                     append_rgba_tail(rgba_tail,
-                                     render_bitmap_rgba(state, combined,
+                                     render_bitmap_rgba(state, img, combined,
                                      sub_buf, sub_w, sub_h, sub_stride,
                                      dst_x + lbrk, dst_y + r[j].y0,
                                      lbrk, r[j].y0,
@@ -1785,7 +1883,7 @@ render_glyph(RenderContext *state, CombinedBitmapInfo *combined,
         tail = &img->next;
         if (rgba_tail) {
             append_rgba_tail(rgba_tail,
-                             render_bitmap_rgba(state, combined,
+                             render_bitmap_rgba(state, img, combined,
                                  sub_buf, sub_w, sub_h, sub_stride,
                                  dst_x + b_x0, dst_y + b_y0,
                                  b_x0, b_y0,
@@ -1825,7 +1923,7 @@ render_glyph(RenderContext *state, CombinedBitmapInfo *combined,
         tail = &img->next;
         if (rgba_tail) {
             append_rgba_tail(rgba_tail,
-                             render_bitmap_rgba(state, combined,
+                             render_bitmap_rgba(state, img, combined,
                                  sub_buf, sub_w, sub_h, sub_stride,
                                  dst_x + brk, dst_y + b_y0,
                                  brk, b_y0,
@@ -9298,67 +9396,6 @@ static void set_border_filters(FilterDesc *filter,
     }
 }
 
-static void reset_gradient_rects(TextInfo *text_info)
-{
-    for (int i = 0; i < text_info->n_lines; i++) {
-        LineInfo *ln = &text_info->lines[i];
-        rectangle_reset(&ln->grad_char);
-        rectangle_reset(&ln->grad_outline);
-        rectangle_reset(&ln->grad_shadow);
-        ln->grad_char_valid = false;
-        ln->grad_outline_valid = false;
-        ln->grad_shadow_valid = false;
-    }
-}
-
-static void update_line_rect(LineInfo *ln, ASS_Rect *rect, bool *valid,
-                             int x0, int y0, int x1, int y1)
-{
-    rectangle_update(rect, x0, y0, x1, y1);
-    *valid = true;
-}
-
-static void compute_line_gradient_rects(RenderContext *state)
-{
-    TextInfo *text_info = &state->text_info;
-    reset_gradient_rects(text_info);
-    for (unsigned i = 0; i < text_info->n_bitmaps; i++) {
-        CombinedBitmapInfo *info = &text_info->combined_bitmaps[i];
-        if (info->line < 0 || info->line >= text_info->n_lines)
-            continue;
-        LineInfo *ln = &text_info->lines[info->line];
-        if (info->bm) {
-            int x0 = info->x + info->bm->left;
-            int y0 = info->y + info->bm->top;
-            update_line_rect(ln, &ln->grad_char, &ln->grad_char_valid,
-                             x0, y0, x0 + info->bm->w, y0 + info->bm->h);
-        }
-        // Use character box as fallback for outline/shadow to keep gradient
-        // anchoring tied to the text layout (closer to VSFilterMod).
-        if (!ln->grad_outline_valid && ln->grad_char_valid) {
-            ln->grad_outline = ln->grad_char;
-            ln->grad_outline_valid = true;
-        }
-        if (!ln->grad_shadow_valid && ln->grad_char_valid) {
-            ln->grad_shadow = ln->grad_char;
-            ln->grad_shadow_valid = true;
-        }
-    }
-
-    // For BorderStyle=4-style boxes, the "shadow" is the opaque background box. If there
-    // is no separate shadow bitmap, anchor its gradient to the character box
-    // so the box uses the same line-space rectangle.
-    if (state->bs4_box_mode) {
-        for (int i = 0; i < text_info->n_lines; i++) {
-            LineInfo *ln = &text_info->lines[i];
-            if (!ln->grad_shadow_valid && ln->grad_char_valid) {
-                ln->grad_shadow = ln->grad_char;
-                ln->grad_shadow_valid = true;
-            }
-        }
-    }
-}
-
 static void update_mangetsu_rect(GradientRect *rect,
                                  int x0, int y0, int x1, int y1)
 {
@@ -9999,6 +10036,29 @@ static bool text_needs_rgba(const TextInfo *text_info)
     return false;
 }
 
+/* Deferring a tile borrows its legacy coverage until frame assembly.
+ * Vector clips modify that coverage with different rounding. Numbered
+ * borders and secondary outline paint can substitute paint during drawing. */
+static bool can_defer_text_rgba(const RenderContext *state)
+{
+    if (state->needs_rgba || state->positioned_alpha_masks ||
+            state->clip_drawing_text.str || state->bs4_box_mode)
+        return false;
+    const TextInfo *text = &state->text_info;
+    for (unsigned i = 0; i < text->n_bitmaps; i++) {
+        const CombinedBitmapInfo *run = &text->combined_bitmaps[i];
+        if (run->filter.flags & FILTER_MULTI_BORDER ||
+                run->secondary_outline.type != KARAOKE_OUTLINE_UNSET ||
+                run->mangetsu_gradient.border[0].active ||
+                run->mangetsu_gradient.border_alpha[0].active)
+            return false;
+        for (int layer = 0; layer < 4; layer++)
+            if (!is_solid_rgba(run, layer))
+                return false;
+    }
+    return true;
+}
+
 static void position_glyph_list_for_render(GlyphInfo *glyphs, int length,
                                            double device_x, double device_y,
                                            double par_scale_x)
@@ -10202,7 +10262,8 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
 
                 FilterDesc *filter = &current_info->filter;
                 filter->flags = flags;
-                filter->border_depth = glyph_border_depth_mask(info, flags);
+                filter->border_depth = state->mangetsu_gradient_next_id ?
+                    glyph_border_depth_mask(info, flags) : 0;
                 current_info->active_border_depth = NULL;
                 filter->be = info->be;
 
@@ -10257,7 +10318,8 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 current_info->has_distortion = true;
 
             bool has_bitmap = info->bm || info->bm_o;
-            for (int j = 0; j < ASS_BORDER_LAYERS_MAX - 1 && !has_bitmap; j++)
+            bool multi_border = flags & FILTER_MULTI_BORDER;
+            for (int j = 0; multi_border && j < ASS_BORDER_LAYERS_MAX - 1 && !has_bitmap; j++)
                 has_bitmap = info->bm_border[j] != NULL;
             if (!has_bitmap)
                 continue;
@@ -10275,9 +10337,9 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
             ref->bm_o = info->bm_o;
             ref->pos   = pos;
             ref->pos_o = pos_o;
-            for (int j = 0; j < ASS_BORDER_LAYERS_MAX - 1; j++) {
-                ref->bm_border[j] = info->bm_border[j];
-                ref->pos_border[j] = info->pos_border[j];
+            if (multi_border) {
+                memcpy(ref->bm_border, info->bm_border, sizeof(ref->bm_border));
+                memcpy(ref->pos_border, info->pos_border, sizeof(ref->pos_border));
             }
             current_info->bitmap_count++;
 
@@ -10607,12 +10669,13 @@ static void render_and_combine_glyphs(RenderContext *state, bool want_rgba)
                 info->effect_timing = lround(d6_to_double(info->leftmost_x) +
                     d6_to_double(info->effect_timing) * render_priv->par_scale_x);
         }
+        bool multi_border = info->filter.flags & FILTER_MULTI_BORDER;
         for (int j = 0; j < info->bitmap_count; j++) {
             info->bitmaps[j].pos.x -= info->x;
             info->bitmaps[j].pos.y -= info->y;
             info->bitmaps[j].pos_o.x -= info->x;
             info->bitmaps[j].pos_o.y -= info->y;
-            for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX - 1; layer++) {
+            for (int layer = 0; multi_border && layer < ASS_BORDER_LAYERS_MAX - 1; layer++) {
                 info->bitmaps[j].pos_border[layer].x -= info->x;
                 info->bitmaps[j].pos_border[layer].y -= info->y;
             }
@@ -12477,8 +12540,8 @@ static bool render_chat_scene(RenderContext *state, ASS_Event *event,
 
     position_glyphs_for_render(state, 0.0, 0.0);
     render_and_combine_glyphs(state, rgba_out != NULL);
-    compute_line_gradient_rects(state);
-    compute_mangetsu_gradient_rects(state);
+    if (state->mangetsu_gradient_next_id || state->positioned_alpha_masks)
+        compute_mangetsu_gradient_rects(state);
     state->needs_rgba = text_needs_rgba(info);
 
     memset(event_images, 0, sizeof(*event_images));
@@ -12840,6 +12903,8 @@ static bool render_event(RenderContext *state, ASS_Event *event,
     if (!state->expression_baseline && !render_priv->measuring_column_groups &&
             repeated_geometry_lookup(state)) {
         resolve_event_clip(state);
+        if (rgba_out)
+            materialize_deferred_rgba(render_priv);
         repeated_geometry_render(state, event_images, rgba_out);
         free_render_context(state);
         release_chat_scene(chat, chat_cached);
@@ -12979,6 +13044,8 @@ static bool render_event(RenderContext *state, ASS_Event *event,
         return false;
     }
     if (chat) {
+        if (rgba_out)
+            materialize_deferred_rgba(render_priv);
         bool ok = render_chat_scene(state, event, event_images, rgba_out,
                                     chat, ranges, &title, &chat_metrics);
         event_images->has_positioned_alpha = state->positioned_alpha_masks != NULL;
@@ -13331,9 +13398,12 @@ static bool render_event(RenderContext *state, ASS_Event *event,
     displace_scroll_glyphs(state);
 
     render_and_combine_glyphs(state, rgba_out != NULL);
-    compute_line_gradient_rects(state);
-    compute_mangetsu_gradient_rects(state);
-    collect_mangetsu_gradient_debug(state);
+    /* Segment IDs are assigned when gradients become effective, including
+     * through style and actor metadata. The counter survives inline resets. */
+    if (state->mangetsu_gradient_next_id || state->positioned_alpha_masks) {
+        compute_mangetsu_gradient_rects(state);
+        collect_mangetsu_gradient_debug(state);
+    }
     state->needs_rgba = text_needs_rgba(text_info);
     if (state->bs4_box_mode) {
         state->needs_rgba |= bs4_box_needs_rgba(&bs4_box_geometry);
@@ -13368,6 +13438,8 @@ static bool render_event(RenderContext *state, ASS_Event *event,
     event_images->needs_rgba = state->needs_rgba;
     event_images->imgs_rgba = NULL;
     repeated_geometry_store(state, event_images);
+    if (want_rgba && render_priv->defer_rgba && !can_defer_text_rgba(state))
+        materialize_deferred_rgba(render_priv);
     ASS_ImageRGBA **rgba_ptr = want_rgba ? &event_images->imgs_rgba : NULL;
     event_images->imgs = render_text(state, rgba_ptr);
 
@@ -13532,9 +13604,11 @@ ass_start_frame(ASS_Renderer *render_priv, ASS_Track *track,
            sizeof(render_priv->repeated_event_stats));
     render_priv->time = now;
     render_priv->frame_needs_rgba = false;
+    render_priv->defer_rgba = false;
+    render_priv->deferred_rgba_events = 0;
     render_priv->rgba_output_limit_hit = false;
     render_priv->rgba_output_size = 0;
-    render_priv->mangetsu_gradient_debug = (MangetsuGradientDebugState) {0};
+    render_priv->mangetsu_gradient_debug.n_segments = 0;
 
     ass_lazy_track_init(render_priv->library, render_priv->track);
 
@@ -13619,6 +13693,7 @@ int ass_render_frame_events(ASS_Renderer *renderer, bool rgba)
         seen |= groups;
     }
 
+    renderer->may_reuse_event_geometry = active > 1;
     renderer->shared_column_mask = shared;
     if (shared) {
         for (int i = 0; i < MAX_COLUMN_GROUP; i++) {
@@ -13645,6 +13720,7 @@ int ass_render_frame_events(ASS_Renderer *renderer, bool rgba)
         ASS_Event *event = renderer->eimg[i].event;
         unsigned groups = renderer->eimg[i].column_mask;
         EventImages *output = &renderer->eimg[rendered];
+        renderer->deferred_rgba_events = rendered;
         memset(output, 0, sizeof(*output));
         if (render_frame_event(&renderer->state, event, groups, output,
                                rgba ? &output->imgs_rgba : NULL)) {
@@ -13653,6 +13729,9 @@ int ass_render_frame_events(ASS_Renderer *renderer, bool rgba)
             rendered++;
         }
     }
+    /* An unmaterialized prefix here means every painted event was a
+     * compatible solid-mask event. Its legacy list is already complete. */
+    renderer->defer_rgba = false;
     return rendered;
 }
 
@@ -13795,7 +13874,8 @@ static int fit_rect(Rect *s, Rect *fixed, int *cnt, int dir)
 void
 ass_fix_collisions(ASS_Renderer *render_priv, EventImages *imgs, int cnt)
 {
-    Rect *used = ass_realloc_array(NULL, cnt, sizeof(*used));
+    Rect single;
+    Rect *used = cnt == 1 ? &single : ass_realloc_array(NULL, cnt, sizeof(*used));
     int cnt_used = 0;
     int i, j;
 
@@ -13870,7 +13950,8 @@ ass_fix_collisions(ASS_Renderer *render_priv, EventImages *imgs, int cnt)
 
     }
 
-    free(used);
+    if (used != &single)
+        free(used);
 }
 
 /**

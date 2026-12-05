@@ -68,7 +68,15 @@ typedef struct {
     CompositeHashValue *source;
     unsigned char *buffer;
     size_t ref_count;
+    uint32_t solid_rgba_color;
+    int solid_rgba_width, solid_rgba_height, solid_rgba_layer;
 } ASS_ImagePriv;
+
+typedef struct {
+    uint32_t color;
+    bool valid;
+    uint8_t pixels[256][4];
+} SolidRgbaTable;
 
 typedef enum {
     ASS_RGBA_OWNER_NEW = 0,
@@ -668,12 +676,6 @@ typedef struct {
 typedef struct {
     double asc, desc;
     int offset, len;
-    ASS_Rect grad_char;
-    ASS_Rect grad_outline;
-    ASS_Rect grad_shadow;
-    bool grad_char_valid;
-    bool grad_outline_valid;
-    bool grad_shadow_valid;
 } LineInfo;
 
 typedef struct {
@@ -1117,6 +1119,9 @@ struct ass_renderer {
     ASS_Settings settings;
     int render_id;
     bool frame_needs_rgba;
+    SolidRgbaTable solid_rgba[4];
+    bool defer_rgba;
+    int deferred_rgba_events;
     bool frame_has_gradient_slide;
     uint64_t positioned_alpha_fingerprint;
     bool rgba_output_limit_hit;
@@ -1163,6 +1168,7 @@ struct ass_renderer {
     bool debug_fail_next_owned_image_allocation;
     /* Private, frame-local diagnostics and reference-path controls. */
     struct repeated_event_geometry *repeated_geometry;
+    bool may_reuse_event_geometry;
     bool debug_disable_event_reuse;
     bool debug_keep_transparent_images;
     struct {

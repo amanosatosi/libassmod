@@ -49,7 +49,7 @@ static inline ass_hashcode ass_hash_buf(const void *buf, size_t len, ass_hashcod
 #define CREATE_COMPARISON_FUNCTIONS
 #include "ass_cache_template.h"
 
-static ass_hashcode bitmap_ref_hash(void *buf, ass_hashcode hval)
+static ass_hashcode bitmap_ref_hash(void *buf, ass_hashcode hval, bool multi_border)
 {
     BitmapRef *p = buf;
     hval = ass_hash_buf(&p->bm, sizeof(p->bm), hval);
@@ -58,7 +58,7 @@ static ass_hashcode bitmap_ref_hash(void *buf, ass_hashcode hval)
     hval = ass_hash_buf(&p->pos.y, sizeof(p->pos.y), hval);
     hval = ass_hash_buf(&p->pos_o.x, sizeof(p->pos_o.x), hval);
     hval = ass_hash_buf(&p->pos_o.y, sizeof(p->pos_o.y), hval);
-    for (int i = 0; i < ASS_BORDER_LAYERS_MAX - 1; i++) {
+    for (int i = 0; multi_border && i < ASS_BORDER_LAYERS_MAX - 1; i++) {
         hval = ass_hash_buf(&p->bm_border[i], sizeof(p->bm_border[i]), hval);
         hval = ass_hash_buf(&p->pos_border[i].x, sizeof(p->pos_border[i].x), hval);
         hval = ass_hash_buf(&p->pos_border[i].y, sizeof(p->pos_border[i].y), hval);
@@ -66,7 +66,7 @@ static ass_hashcode bitmap_ref_hash(void *buf, ass_hashcode hval)
     return hval;
 }
 
-static bool bitmap_ref_compare(void *key1, void *key2)
+static bool bitmap_ref_compare(void *key1, void *key2, bool multi_border)
 {
     BitmapRef *a = key1;
     BitmapRef *b = key2;
@@ -74,7 +74,7 @@ static bool bitmap_ref_compare(void *key1, void *key2)
             a->pos.x != b->pos.x || a->pos.y != b->pos.y ||
             a->pos_o.x != b->pos_o.x || a->pos_o.y != b->pos_o.y)
         return false;
-    for (int i = 0; i < ASS_BORDER_LAYERS_MAX - 1; i++) {
+    for (int i = 0; multi_border && i < ASS_BORDER_LAYERS_MAX - 1; i++) {
         if (a->bm_border[i] != b->bm_border[i] ||
                 a->pos_border[i].x != b->pos_border[i].x ||
                 a->pos_border[i].y != b->pos_border[i].y)
@@ -149,8 +149,9 @@ static ass_hashcode composite_hash(void *key, ass_hashcode hval)
 {
     CompositeHashKey *k = key;
     hval = filter_hash(&k->filter, hval);
+    bool multi_border = k->filter.flags & FILTER_MULTI_BORDER;
     for (size_t i = 0; i < k->bitmap_count; i++)
-        hval = bitmap_ref_hash(&k->bitmaps[i], hval);
+        hval = bitmap_ref_hash(&k->bitmaps[i], hval, multi_border);
     return hval;
 }
 
@@ -162,8 +163,9 @@ static bool composite_compare(void *a, void *b)
         return false;
     if (ak->bitmap_count != bk->bitmap_count)
         return false;
+    bool multi_border = ak->filter.flags & FILTER_MULTI_BORDER;
     for (size_t i = 0; i < ak->bitmap_count; i++)
-        if (!bitmap_ref_compare(&ak->bitmaps[i], &bk->bitmaps[i]))
+        if (!bitmap_ref_compare(&ak->bitmaps[i], &bk->bitmaps[i], multi_border))
             return false;
     return true;
 }
