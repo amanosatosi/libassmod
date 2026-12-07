@@ -1,0 +1,49 @@
+name: Contour RGBA comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [mangetsu]
+    paths:
+      - '.github/workflows/contour.yml'
+      - '.github/scripts/contour-*.py'
+      - 'test/contour_bench.c'
+      - 'libass/ass_bitmap.*'
+      - 'libass/ass_render.*'
+      - 'libass/gradient.c'
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: d1116c44d897d85ee40842b1f8b9289a29d97d87
+          path: baseline
+      - name: Prepare runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config nasm libfreetype6-dev libfribidi-dev libharfbuzz-dev libfontconfig1-dev
+          mkdir results
+          { git rev-parse HEAD; git -C baseline rev-parse HEAD; uname -a; cat /etc/os-release; lscpu; cc --version; meson --version; sha256sum compare/test/font1.ttf; } | tee results/environment.txt
+      - name: Build separate instrumented copies
+        run: |
+          for side in baseline; do
+            mkdir "$side-prof"
+            git -C "$side" archive HEAD | tar -x -C "$side-prof"
+            python3 .github/scripts/contour-profile.py "$side-prof" "$side-probes.c"
+            CFLAGS=-D_GNU_SOURCE meson setup "$side-p" "$side-prof" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled
+            meson compile -C "$side-p"
+            cc -O2 -I"$side-prof/libass" test/contour_bench.c "$side-probes.c" "$side-p/libass/libass.a" \
+              $(pkg-config --libs freetype2 fribidi harfbuzz fontconfig) -lm \
+              -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$side-p/bench"
+          done
+      - name: Profile stage costs and cache use
+        run: python3 .github/scripts/contour-bench.py profile baseline-p/bench
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contour-results
+          path: results/
