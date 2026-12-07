@@ -6566,13 +6566,14 @@ static bool append_furi_group(RenderContext *state, const FuriCandidate *candida
         group->offset_y = state->furi_offset_y * state->object_scale;
     } else {
         bool margin = group->offset_mode == FURI_OFFSET_MARGIN;
-        bool swap = margin && state->native_vertical;
-        double scale = state->object_scale * state->soft_scale;
-        group->offset_x = (margin ? state->furi_margin_x : state->furi_offset_x) *
-            (swap ? state->scale_y : state->scale_x) * scale;
-        group->offset_y = (margin ? state->furi_margin_y : state->furi_offset_y) *
-            (swap ? state->scale_x : state->scale_y) * scale;
-        text_info->has_furi_displacement |= group->offset_x != 0 || group->offset_y != 0;
+        group->offset_x = margin ? state->furi_margin_x : state->furi_offset_x;
+        group->offset_y = margin ? state->furi_margin_y : state->furi_offset_y;
+        if (group->offset_x || group->offset_y) {
+            double scale = state->object_scale * state->soft_scale;
+            group->offset_scale_x = state->scale_x * scale;
+            group->offset_scale_y = state->scale_y * scale;
+            text_info->has_furi_displacement = true;
+        }
     }
     // Match the base glyph's screen-scaled \fs before hinting normalization.
     group->auto_gap = fabs(state->font_size * state->screen_scale_y) *
@@ -7660,29 +7661,29 @@ static bool displace_furi_groups(RenderContext *state)
                 (!group->offset_x && !group->offset_y))
             continue;
 
-        double dx, dy;
+        double x = group->offset_x, y = group->offset_y;
         if (group->offset_mode == FURI_OFFSET_MANUAL) {
-            dx = x2scr_offset(state, group->offset_x);
-            dy = -y2scr_offset(state, group->offset_y);
+            y = -y;
             /* Keep the opposite reading attached on the other side when
              * the manual position moves its horizontal partner across. */
             if (!state->native_vertical && !group->owns_base &&
                     group->below == text->furi_groups[group->base_group].below)
-                dy = -dy;
+                y = -y;
         } else if (state->native_vertical) {
-            dx = x2scr_offset(state, group->below ? -group->offset_y : group->offset_y);
-            dy = y2scr_offset(state, group->offset_x);
+            x = group->below ? -group->offset_y : group->offset_y;
+            y = group->offset_x;
         } else {
-            dx = x2scr_offset(state, group->offset_x);
-            dy = y2scr_offset(state, group->below ? group->offset_y : -group->offset_y);
+            y = group->below ? y : -y;
         }
 
+        double dx = x2scr_offset(state, x * group->offset_scale_x);
+        double dy = y2scr_offset(state, y * group->offset_scale_y);
         if (!(fabs(dx) <= OUTLINE_MAX / 64.0 && fabs(dy) <= OUTLINE_MAX / 64.0))
             continue;
-        int32_t x = double_to_d6(dx), y = double_to_d6(dy);
-        if (!x && !y)
+        int32_t sx = double_to_d6(dx), sy = double_to_d6(dy);
+        if (!sx && !sy)
             continue;
-        shift_furi_group(group, x, y);
+        shift_furi_group(group, sx, sy);
         displaced = true;
         if (group->offset_mode == FURI_OFFSET_MANUAL && !state->native_vertical)
             group->below = group->annotation_bounds.y_min + group->annotation_bounds.y_max >

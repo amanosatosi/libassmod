@@ -663,6 +663,7 @@ typedef struct {
     double hspacing;
     double offset_x;
     double offset_y;
+    double offset_scale_x, offset_scale_y;
     double auto_gap;
     bool auto_placement;
     FuriOffsetMode offset_mode;

@@ -32,7 +32,8 @@ def main():
                 binary = baseline if revision == 'baseline' else candidate
                 # Match new geometry/layout against equivalent old syntax.
                 reference = {} if os.environ.get('COMPARE_EXPRESSIONS') else {
-                    'box-asymmetric': 'box-asymmetric-reference', 'ta-multiline': 'ta-explicit'}
+                    'box-asymmetric': 'box-asymmetric-reference', 'ta-multiline': 'ta-explicit',
+                    'furi-zero-margin': 'furi-inline', 'furi-margin': 'furi-inline'}
                 source = reference.get(workload, workload) if revision == 'baseline' else workload
                 run = subprocess.check_output(
                     [binary, myanmar, latin, str(frames), source, '1080', str(events), 'static'],

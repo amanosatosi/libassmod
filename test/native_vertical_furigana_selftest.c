@@ -197,8 +197,19 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
     pair(lib, r, "{" VERT "\\furim(1,2)\\t(0,1000,\\scale200)}<漢字漢字|か>",
          "{" VERT "\\furim(1,2)\\scale125}<漢字漢字|か>",
          rgba, true, "animated object scale affects the whole attachment");
+    pair(lib, r, "{" ANCHOR "\\fscx150\\fscy75\\furim(8,6)}<漢字漢字|か>{\\vert1}",
+         "{" VERT "\\fscx150\\fscy75\\furim(8,6)}<漢字漢字|か>",
+         rgba, true, "margin uses the final event orientation");
     pair(lib, r, "{" ANCHOR "\\furim(3,4)\\furim(,30,50)}<漢字漢字|か>",
          "{" ANCHOR "\\furim(3,4)}<漢字漢字|か>", rgba, true, "incomplete margin pair is ignored");
+    check(render(lib, r, "{" VERT "\\fscx150\\fscy75}漢字漢字", 0, rgba, false, &base) &&
+          render(lib, r, "{" VERT "\\fscx150\\fscy75\\furiap0}<漢字漢字|か>",
+                 0, rgba, false, &automatic) &&
+          render(lib, r, "{" VERT "\\fscx150\\fscy75\\furipos(8,8)}<漢字漢字|か>",
+                 0, rgba, false, &edited), "scaled physical position controls");
+    check(shifted(bounds(&automatic, &base, -1, 0, W),
+                  bounds(&edited, &base, -1, 0, W), 12, -6),
+          "manual position scales physical X and Y in vertical mode");
 
     check(render(lib, r, "{" ANCHOR "}漢", 0, rgba, false, &base) &&
           render(lib, r, "{" ANCHOR "}<漢|か>", 0, rgba, false, &automatic),
