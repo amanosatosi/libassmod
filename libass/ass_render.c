@@ -869,6 +869,7 @@ static bool depth_only(const MangetsuGradientLayer *paint,
 
 /* Attached contours have no screen-space dependence. Memoize straight paint
  * for this tile only, using the full stored depth and (for wipes) thickness.
+ * A positioned RGB rectangle without a wipe needs one extra membership bit.
  * Hash collisions merely resample. Coverage still applies per pixel. */
 static void paint_depth_tile(ASS_ImageRGBA *img, const uint8_t *mask, int stride,
                              int valid_w, int valid_h, const BorderDepthMap *map,
@@ -879,6 +880,10 @@ static void paint_depth_tile(ASS_ImageRGBA *img, const uint8_t *mask, int stride
 {
     struct { uint32_t key, color; } table[1024];
     uint8_t valid[1024] = {0};
+    const MangetsuGradientPositionedRect *rect = rgb && !rs &&
+        rgb->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT ?
+        &rgb->positioned_rect : NULL;
+    uint8_t fade = info->fade;
     ASS_Rect b = map->bounds;
     int pitch = b.x_max - b.x_min;
     for (int y = 0; y < img->h; y++) {
@@ -886,6 +891,8 @@ static void paint_depth_tile(ASS_ImageRGBA *img, const uint8_t *mask, int stride
         const uint8_t *src = mask + (size_t) y * stride;
         int iy = FFMINMAX(y0 + y, b.y_min, b.y_max - 1);
         const BorderDepthPixel *line = map->pixels + (size_t) (iy - b.y_min) * pitch;
+        double py = img->dst_y + y + 0.5;
+        bool outside_y = rect && (!rect->valid || py < rect->top || py > rect->bottom);
         int n = y < valid_h ? valid_w : 0;
         for (int x = 0; x < n; x++, row += 4) {
             if (!src[x]) {
@@ -899,19 +906,25 @@ static void paint_depth_tile(ASS_ImageRGBA *img, const uint8_t *mask, int stride
             uint32_t key = p.depth;
             if (rs || as)
                 key |= (uint32_t) p.thickness << 16;
+            else if (rect) {
+                double px = img->dst_x + x + 0.5;
+                if (outside_y || px < rect->left || px > rect->right)
+                    key |= 1u << 16;
+            }
             unsigned slot = (key * UINT32_C(2654435769)) >> 22;
             if (!valid[slot] || table[slot].key != key) {
                 GradientBorderSample sample = {p.depth * (1.0 / 65535), p.thickness * 0.25};
                 uint32_t color = rs ? ass_gradient_slide_sample_border(
                     rs, 0, 0, 0, 0, base, false, sample) : rgb ?
-                    ass_mangetsu_gradient_sample_depth(rgb, 0, 0, sample.depth, base, false) : base;
+                    ass_mangetsu_gradient_sample_depth(rgb, img->dst_x + x + 0.5, py,
+                                                       sample.depth, base, false) : base;
                 ass_apply_fade_color(&color, info->fade_color);
                 uint8_t a = as ? ass_gradient_slide_sample_border(
                     as, 0, 0, 0, 0, _a(base), true, sample) : alpha ?
                     ass_mangetsu_gradient_sample_depth(alpha, 0, 0, sample.depth, _a(base), true) :
                     _a(base);
-                if (info->fade)
-                    a = mult_alpha(a, info->fade);
+                if (fade)
+                    a = mult_alpha(a, fade);
                 valid[slot] = 1;
                 table[slot].key = key;
                 table[slot].color = (color & 0xFFFFFF00u) | (255 - a);
@@ -1157,9 +1170,11 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
         style_alpha = mult_alpha(style_alpha, fade);
     uint8_t style_opacity = 255 - style_alpha;
 
+    bool positioned_depth = color_depth && !slide_color && !slide_alpha &&
+        mangetsu->coordinate_mode == MANGETSU_GRADIENT_POSITIONED_RECT;
     if (depth_map && !use_tag_image && !use_polka && !blend_rgb &&
             (int64_t) w * h >= 256 &&
-            (color_depth ? depth_only(mangetsu, slide_color ? &color_slide : NULL) :
+            (color_depth ? positioned_depth || depth_only(mangetsu, slide_color ? &color_slide : NULL) :
                            !use_mangetsu && !vals->color_enabled) &&
             (alpha_depth ? depth_only(mangetsu_alpha, slide_alpha ? &alpha_slide : NULL) :
                            !use_mangetsu_alpha && !vals->alpha_enabled)) {
