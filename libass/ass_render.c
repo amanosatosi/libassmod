@@ -298,6 +298,7 @@ static void free_furi_groups(TextInfo *text_info)
     }
     free(text_info->furi_groups);
     text_info->furi_groups = NULL;
+    text_info->has_furi_displacement = false;
     text_info->n_furi_groups = 0;
     text_info->max_furi_groups = 0;
 }
@@ -6571,6 +6572,7 @@ static bool append_furi_group(RenderContext *state, const FuriCandidate *candida
             (swap ? state->scale_y : state->scale_x) * scale;
         group->offset_y = (margin ? state->furi_margin_y : state->furi_offset_y) *
             (swap ? state->scale_x : state->scale_y) * scale;
+        text_info->has_furi_displacement |= group->offset_x != 0 || group->offset_y != 0;
     }
     // Match the base glyph's screen-scaled \fs before hinting normalization.
     group->auto_gap = fabs(state->font_size * state->screen_scale_y) *
@@ -7649,6 +7651,8 @@ static void align_furi_group_baselines(RenderContext *state)
 static bool displace_furi_groups(RenderContext *state)
 {
     TextInfo *text = &state->text_info;
+    if (!text->has_furi_displacement)
+        return false;
     bool displaced = false;
     for (int i = 0; i < text->n_furi_groups; i++) {
         FuriGroup *group = &text->furi_groups[i];

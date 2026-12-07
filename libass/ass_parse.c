@@ -5444,7 +5444,9 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                 if (!is_transition)
                     while (first < end && *first != '(' && *first != ')' && *first != '\\')
                         first++;
-                bool grouped = !is_transition && first < end && *first == '(';
+                bool grouped = !is_transition &&
+                    ((first < end && *first == '(') ||
+                     tag_name_matches(p, name_end, "furim"));
                 if (is_transition || grouped) {
                     int depth = 1;
                     char *arg_start = q;
@@ -6087,7 +6089,7 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
         } else if (tag_name_matches(p, name_end, "furim")) {
             double x = furigana_defaults(state)->margin_x;
             double y = furigana_defaults(state)->margin_y;
-            if (pwr > 0 && balanced_args && !empty_args &&
+            if (pwr > 0 && balanced_args && empty_args <= !nargs &&
                     (!nargs || (nargs == 2 &&
                      numeric_arg_strict(state, args[0], state->furi_margin_x, NUM_SIGNED, &x) &&
                      numeric_arg_strict(state, args[1], state->furi_margin_y, NUM_SIGNED, &y)))) {

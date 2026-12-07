@@ -208,6 +208,9 @@ addition: relative `~+Y` increases that offset and visually moves ruby upward;
 `~-Y` moves it downward. Applying the screen-position Y conversion there
 would reverse the intended visual direction.
 
+`\furim` also retains numeric addition. Relative `~+X` moves along the
+reading axis, and `~+Y` increases the distance on the resolved attachment side.
+
 ## Transforms and seeking
 
 All four existing forms work: `\t(tags)`, `\t(accel,tags)`,
@@ -242,7 +245,7 @@ sequential playback, and backwards frame requests give the same result.
 | Signed (relative requires explicit `~+/-`) | `\rnd`, `\rndx`, `\rndy`, `\rndz` |
 | Signed (explicit `~+/-` only) | `\fr`, `\frx`, `\fry`, `\frz`, `\frs`, `\fax`, `\fay`, `\z`, `\fsp`, `\fsvp`, `\fshp`, `\xshad`, `\yshad`, `\pbo` |
 | Directional position (explicit `~+/-` only) | `\pos`, `\clippos`; X/Y coordinate fields of `\move`, `\movevc`, `\mover`, `\moves3`, `\moves4` |
-| Signed numeric | rectangular `\clip` / `\iclip` corners, all `\distort` pins, `\furipos`, `\furifsp`, image-fill X/Y sampling offsets |
+| Signed numeric | rectangular `\clip` / `\iclip` corners, all `\distort` pins, `\furim`, `\furipos`, `\furifsp`, image-fill X/Y sampling offsets |
 | Signed numeric | `\mover` angles/radii, `\ctx`, `\cty`, `\vcolsp`, `\vsp` |
 
 `\clips` is a special clip percentage state: it is non-negative after

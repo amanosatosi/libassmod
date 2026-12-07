@@ -108,11 +108,16 @@ natural height. `\furistyle2` fits an overlong reading along Y while preserving
 its X size. Adjacent readings on the same side of a column are separated along
 Y in base order; this moves annotations rather than base glyphs.
 
-`\furipos(x,y)` retains screen axes: positive X moves right and positive Y
-moves upward. Offsets apply after automatic attachment, constrained to keep
-the reading on its declared side with minimum clearance. `\furiap` controls
-the additional automatic gap; it cannot exchange sides. These controls are
-captured independently for each group and reset by `\r`.
+`\furim(x,y)` moves down along the reading axis for positive X. Positive Y
+moves normal readings right and reverse readings left. Negative Y can overlap
+the base. The along-text component follows the base's physical Y scale, and
+the distance component follows physical X scale.
+
+Inline `\furipos(x,y)` uses physical axes with right-positive X and
+upward-positive Y. It applies manual displacement after attachment, including
+when it brings the reading across the base. `\furiap` controls the automatic
+gap. These controls are captured independently for each group and reset by
+`\r`.
 
 | Mode | Native vertical behavior |
 | --- | --- |

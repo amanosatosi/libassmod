@@ -123,6 +123,158 @@ static bool pair(ASS_Library *lib,ASS_Renderer *r,const char *a,const char *b,
     ok=ok && (equal(&fa,&fb)==same);
     check(ok,label);release(&fa);release(&fb);return ok;
 }
+
+static bool shifted(Bounds before, Bounds after, double x, double y)
+{
+    return before.count && after.count &&
+        fabs(after.x0 - before.x0 - x) <= 1 && fabs(after.x1 - before.x1 - x) <= 1 &&
+        fabs(after.y0 - before.y0 - y) <= 1 && fabs(after.y1 - before.y1 - y) <= 1;
+}
+
+static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
+{
+    Frame base = {0}, automatic = {0}, edited = {0};
+    const char *stem = "漢字漢字";
+    char plain[256], zero[256], variant[256];
+    for (int vertical = 0; vertical < 2; vertical++)
+        for (int reverse = 0; reverse < 2; reverse++) {
+            const char *reading = reverse ? "||か" : "|か";
+            snprintf(plain, sizeof(plain), "{" ANCHOR "\\vert%d\\fscx150\\fscy75}%s",
+                     vertical, stem);
+            snprintf(zero, sizeof(zero), "{" ANCHOR "\\vert%d\\fscx150\\fscy75}<%s%s>",
+                     vertical, stem, reading);
+            check(render(lib, r, plain, 0, rgba, false, &base) &&
+                  render(lib, r, zero, 0, rgba, false, &automatic), "automatic margin control");
+            Bounds at = bounds(&automatic, &base, -1, 0, W);
+            for (int sign = -1; sign <= 1; sign++) {
+                double along = sign * 8.0, distance = sign * 2.5;
+                snprintf(variant, sizeof(variant),
+                         "{" ANCHOR "\\vert%d\\fscx150\\fscy75\\furim(%.1f,%.1f)}<%s%s>",
+                         vertical, along, distance, stem, reading);
+                check(render(lib, r, variant, 0, rgba, false, &edited), "margin render");
+                Bounds moved = bounds(&edited, &base, -1, 0, W);
+                double side = reverse ? -1 : 1;
+                check(shifted(at, moved, 1.5 * (vertical ? distance * side : along),
+                                       0.75 * (vertical ? along : -distance * side)),
+                      "signed reading-axis and outward movement at asymmetric scale");
+                if (!sign)
+                    check(equal(&automatic, &edited), "zero margin is pixel identical");
+            }
+        }
+    for (int mode = 0; mode <= 2; mode++) {
+        snprintf(zero, sizeof(zero), "{" ANCHOR "\\furiplaceauto1\\furichangepos%d}"
+                 "<漢字|か|カ>\\N<漢字|か|カ>", mode);
+        snprintf(variant, sizeof(variant), "{" ANCHOR "\\furiplaceauto1\\furichangepos%d\\furim(0,0)}"
+                 "<漢字|か|カ>\\N<漢字|か|カ>", mode);
+        pair(lib, r, zero, variant, rgba, true, "two lines in compact, block and strict modes");
+    }
+
+    const char *paired = "{" ANCHOR "\\vert1}<漢字漢字|か|か>";
+    check(render(lib, r, paired, 0, rgba, false, &automatic) &&
+          render(lib, r, "{" ANCHOR "\\vert1}漢字漢字", 0, rgba, false, &base) &&
+          render(lib, r, "{" ANCHOR "\\vert1\\furim(3,9)}<漢字漢字|か|か>",
+                 0, rgba, false, &edited), "paired vertical control");
+    check(shifted(bounds(&automatic, &base, -1, 0, W / 2),
+                  bounds(&edited, &base, -1, 0, W / 2), -9, 3) &&
+          shifted(bounds(&automatic, &base, -1, W / 2, W),
+                  bounds(&edited, &base, -1, W / 2, W), 9, 3),
+          "paired margins use independent attachment sides");
+
+    pair(lib, r, "{" ANCHOR "\\furim((2+6),~-2.5)}<漢字漢字|か>",
+         "{" ANCHOR "\\furim(8,-2.5)}<漢字漢字|か>", rgba, true, "expression and relative margins");
+    pair(lib, r, "{" ANCHOR "\\furim(8,-2.5)\\furim()}<漢字漢字|か>",
+         "{" ANCHOR "}<漢字漢字|か>", rgba, true, "empty margins restore style defaults");
+    pair(lib, r, "{" ANCHOR "\\furim(8,-2.5)\\r}<漢字漢字|か>",
+         "{" ANCHOR "}<漢字漢字|か>", rgba, true, "style reset clears inline margin");
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\furim(70,40)}<漢字漢字|か>",
+         "{" ANCHOR "\\furim(70,40)\\furipos(6,-8)}<漢字漢字|か>",
+         rgba, true, "manual position overrides margins in either tag order");
+    pair(lib, r, "{" VERT "\\furim(7,-8)\\furipos(60,20)\\furipos()}<漢字漢字|か>",
+         "{" VERT "\\furim(7,-8)}<漢字漢字|か>", rgba, true, "manual reset reveals current margin");
+    pair(lib, r, "{" ANCHOR "\\scale150\\t(0,1000,\\fscx200\\fscy200\\furim(16,20))}<漢字漢字|か>",
+         "{" ANCHOR "\\scale150\\fscx125\\fscy125\\furim(4,5)}<漢字漢字|か>",
+         rgba, true, "animated margins and axis scales use the same timestamp");
+    pair(lib, r, "{" VERT "\\furim(1,2)\\t(0,1000,\\scale200)}<漢字漢字|か>",
+         "{" VERT "\\furim(1,2)\\scale125}<漢字漢字|か>",
+         rgba, true, "animated object scale affects the whole attachment");
+    pair(lib, r, "{" ANCHOR "\\furim(3,4)\\furim(,30,50)}<漢字漢字|か>",
+         "{" ANCHOR "\\furim(3,4)}<漢字漢字|か>", rgba, true, "incomplete margin pair is ignored");
+
+    check(render(lib, r, "{" ANCHOR "}漢", 0, rgba, false, &base) &&
+          render(lib, r, "{" ANCHOR "}<漢|か>", 0, rgba, false, &automatic),
+          "overlap control");
+    Bounds letter = bounds(&base, NULL, -1, 0, W);
+    Bounds reading = bounds(&automatic, &base, -1, 0, W);
+    int inward = (letter.y0 + letter.y1 - reading.y0 - reading.y1) / 2;
+    snprintf(variant, sizeof(variant), "{" ANCHOR "\\furim(0,%d)}<漢|か>", -inward);
+    check(render(lib, r, variant, 0, rgba, false, &edited) && reading.count && inward > 0 &&
+          bounds(&edited, NULL, -1, 0, W).count < letter.count + reading.count,
+          "inward margin allows overlap");
+
+    check(render(lib, r, "{" ANCHOR "\\furiap0}<漢|か>", 0, rgba, false, &automatic),
+          "manual zero-gap overlap control");
+    reading = bounds(&automatic, &base, -1, 0, W);
+    inward = (letter.y0 + letter.y1 - reading.y0 - reading.y1) / 2;
+    snprintf(variant, sizeof(variant), "{" ANCHOR "\\furipos(0,%d)}<漢|か>", -inward);
+    check(render(lib, r, variant, 0, rgba, false, &edited) && reading.count && inward > 0 &&
+          bounds(&edited, NULL, -1, 0, W).count < letter.count + reading.count,
+          "inline physical position allows overlap");
+
+    const char *base_two = "{" ANCHOR "}漢字漢字        {\\1c&HFF0000&}漢字漢字";
+    const char *groups = "{" ANCHOR "}<漢字漢字|か>        {\\1c&HFF0000&}<漢字漢字|か>";
+    const char *edit_two = "{" ANCHOR "\\furim(3,7)}<漢字漢字|か>        "
+                           "{\\1c&HFF0000&\\furim(-3,14)}<漢字漢字|か>";
+    check(render(lib, r, base_two, 0, rgba, false, &base) &&
+          render(lib, r, groups, 0, rgba, false, &automatic) &&
+          render(lib, r, edit_two, 0, rgba, false, &edited), "independent margin controls");
+    check(shifted(bounds(&automatic, &base, 0, 0, W),
+                  bounds(&edited, &base, 0, 0, W), 3, -7) &&
+          shifted(bounds(&automatic, &base, 2, 0, W),
+                  bounds(&edited, &base, 2, 0, W), -3, -14),
+          "both group offsets survive common baseline alignment");
+
+    ASS_Track *track = track_for(lib,
+        "{" VERT "\\furichangepos2\\t(0,1000,\\furim(12.5,-9))}<漢字漢字|か|カ>\\N<漢字|か>");
+    check(track && render_track(r, track, 500, rgba, false, &automatic) &&
+          render_track(r, track, 0, rgba, false, &edited) &&
+          render_track(r, track, 500, rgba, false, &edited) &&
+          equal(&automatic, &edited), "repeat and backward render preserve exact margins");
+    ass_free_track(track);
+
+    const char *scaled[] = {
+        "{\\an5\\pos(160,120)\\vert1}漢字漢字",
+        "{\\an5\\pos(160,120)\\vert1}<漢字漢字|か>",
+        "{\\an5\\pos(160,120)\\vert1\\furim(3,4)}<漢字漢字|か>",
+    };
+    ASS_Track *tracks[3];
+    for (int i = 0; i < 3; i++) {
+        tracks[i] = track_for(lib, scaled[i]);
+        if (tracks[i]) {
+            tracks[i]->PlayResX = 320;
+            tracks[i]->PlayResY = 240;
+            tracks[i]->LayoutResX = 1280;
+            tracks[i]->LayoutResY = 960;
+        }
+    }
+    if (tracks[0] && tracks[1] && tracks[2]) {
+        for (int factor = 1; factor <= 2; factor++) {
+            ass_set_frame_size(r, 320 * factor, 240 * factor);
+            check(render_track(r, tracks[0], 0, rgba, false, &base) &&
+                  render_track(r, tracks[1], 0, rgba, false, &automatic) &&
+                  render_track(r, tracks[2], 0, rgba, false, &edited),
+                  "distinct PlayRes, LayoutRes and frame resolution");
+            check(shifted(bounds(&automatic, &base, -1, 0, W),
+                          bounds(&edited, &base, -1, 0, W), 4 * factor, 3 * factor),
+                  "margin follows PlayRes-to-frame mapping exactly once");
+        }
+    } else {
+        check(false, "tracks for resolution check");
+    }
+    ass_set_frame_size(r, W, H);
+    for (int i = 0; i < 3; i++)
+        ass_free_track(tracks[i]);
+    release(&base); release(&automatic); release(&edited);
+}
 static void geometry(ASS_Library *lib,ASS_Renderer *r,bool rgba)
 {
     Frame base={0},right={0},left={0},both={0},other={0};
@@ -253,6 +405,7 @@ int main(void)
     ass_set_fonts(r,font,FONT,ASS_FONTPROVIDER_NONE,NULL,1);
     for(int rgba=0;rgba<=1;rgba++) {
         geometry(lib,r,rgba);columns(lib,r,rgba);karaoke(lib,r,rgba);
+        margin_geometry(lib,r,rgba);
         pair(lib,r,"{" VERT "\\furi0}<漢字|かんじ>",
             "{" VERT "}\\<漢字\\|かんじ\\>",rgba,true,"disabled/literal markup");
         pair(lib,r,"{" VERT "}<漢字|>","{" VERT "}\\<漢字\\|\\>",rgba,true,"empty reading is literal");

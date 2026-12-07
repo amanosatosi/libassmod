@@ -804,6 +804,7 @@ typedef struct {
     int max_lines;
     unsigned max_bitmaps;
     FuriGroup *furi_groups;
+    bool has_furi_displacement;
     int n_furi_groups;
     int max_furi_groups;
     ColumnGlyphInfo *column_glyphs;

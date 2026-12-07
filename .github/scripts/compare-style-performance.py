@@ -16,10 +16,15 @@ def main():
         os.sched_setaffinity(0, {affinity})
     frames, trials = 1000, 7
     results = {}
-    for workload in ('ordinary', 'ordinary-overrides', 'furi-inline', 'furi-metadata',
-                     'vertical-inline', 'border-karaoke', 'gradient-inline',
-                     'gradient-metadata', 'gradient-borders', 'box-scalar',
-                     'box-asymmetric', 'ta-multiline', 'gradient-box-complex'):
+    furigana = os.environ.get('COMPARE_FURIGANA_MARGINS') == '1'
+    workloads = ('ordinary', 'ordinary-overrides', 'furi-inline', 'furi-metadata',
+                 'furi-zero-margin', 'furi-margin', 'furi-legacy-position') if furigana else (
+                    'ordinary', 'ordinary-overrides', 'furi-inline', 'furi-metadata',
+                    'vertical-inline', 'border-karaoke', 'gradient-inline',
+                    'gradient-metadata', 'gradient-borders', 'box-scalar',
+                    'box-asymmetric', 'ta-multiline', 'gradient-box-complex')
+    events = 1 if furigana else 12
+    for workload in workloads:
         samples = {'baseline': [], 'candidate': []}
         for trial in range(trials):
             order = ('baseline', 'candidate') if trial % 2 == 0 else ('candidate', 'baseline')
@@ -29,10 +34,13 @@ def main():
                 reference = {} if os.environ.get('COMPARE_EXPRESSIONS') else {
                     'box-asymmetric': 'box-asymmetric-reference', 'ta-multiline': 'ta-explicit'}
                 source = reference.get(workload, workload) if revision == 'baseline' else workload
-                run = subprocess.check_output([binary, myanmar, latin, str(frames), source], text=True)
+                run = subprocess.check_output(
+                    [binary, myanmar, latin, str(frames), source, '1080', str(events), 'static'],
+                    text=True)
                 samples[revision].append(json.loads(run))
         checksums = {s['checksum'] for runs in samples.values() for s in runs}
-        if len(checksums) != 1:
+        expected = 2 if workload == 'furi-margin' else 1
+        if len(checksums) != expected:
             raise RuntimeError(f'{workload}: baseline/candidate render geometry differs')
         medians = {key: statistics.median(s['cpu_seconds'] for s in runs)
                    for key, runs in samples.items()}
@@ -82,7 +90,7 @@ def main():
         mad = result['median_absolute_deviation_percent']
         lines.append(f"| {name} | {medians['baseline']:.6f} | {medians['candidate']:.6f} | {result['change_percent']:+.2f}% | {mad['baseline']:.2f}%/{mad['candidate']:.2f}% |")
     lines.append(f"\nInherited ruby median CPU s: {statistics.median(s['cpu_seconds'] for s in inherited):.6f}")
-    lines.append('\nSeven alternating trials, one CPU, 100 warmup frames, 1000 timed frames, 12 active events; raw samples attached. Timing is informational because shared runners are noisy.')
+    lines.append(f'\nSeven alternating trials, one CPU, 100 warmup frames, 1000 timed frames, {events} active event(s); raw samples attached. Timing is informational because shared runners are noisy.')
     summary = '\n'.join(lines) + '\n'
     print(summary)
     Path('style-performance.md').write_text(summary)

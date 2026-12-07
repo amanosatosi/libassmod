@@ -102,6 +102,7 @@ field 3 owns the mapping instead. Outer karaoke remains inherited by both.
 \furisx<N>
 \furisy<N>
 \furifsp<N>
+\furim(x,y)
 \furipos(x,y)
 \furiap1
 \furiap0
@@ -131,27 +132,45 @@ and their sizes, even when a font's ascender or descender metrics are too tight.
 This older shorthand controls the gap; it is **not an alias** for the new
 two-line outward-placement tag.
 
-`\furipos(<x>,<y>)` selects manual placement and controls the furigana offset
-from centered placement. Positive y moves furigana upward; negative y moves it
-downward. An explicit `\furipos` has higher priority than `\furiap`, so the
-automatic gap is not added when `\furipos` applies. This priority is independent
-of tag order: `\furiap1\furipos(0,3)` and `\furipos(0,3)\furiap1` produce the
-same manual placement. A parameterless `\furipos` clears the manual offset and
-returns subsequent groups to the active automatic-placement setting.
+Use `\furim(x,y)` to adjust the reading after automatic layout resolves its
+attachment. X moves along the reading axis. Y adds distance from the base.
+Negative Y can overlap the base. Each side of a paired reading interprets Y
+independently.
 
-Small negative Y offsets keep the reading above the base while moving it
-downward, subject to minimum clearance. A sufficiently negative Y offset
-selects the lower side. Gyaku-furi always uses the opposite side, with the same
-clearance system. Manual offsets never bypass the minimum visual clearance.
+| Resolved attachment | Positive X | Positive Y |
+| --- | --- | --- |
+| Horizontal above (usual normal) | Right | Up |
+| Horizontal below (usual reverse) | Right | Down |
+| Vertical right (normal) | Down | Right |
+| Vertical left (reverse) | Down | Left |
+
+`\furim(0,0)` is the default and produces automatic placement.
+`\furim()` restores the current style's margins. Signed and fractional values,
+numeric expressions, relative operands such as `~-2`, and animated `\t`
+values work. Each group captures the applicable overrides when it is parsed.
+
+Both margin components use PlayRes coordinate units and the base text's scale
+on the corresponding physical axis, including `\fscx`, `\fscy` and `\scale`.
+For example, in native vertical mode `\fscy` scales X (along the text)
+and `\fscx` scales Y (across it). Font size affects the automatic attachment
+geometry while the specified displacement remains in script units.
+
+`\furipos(x,y)` is an inline physical-axis override. Positive X moves right
+and positive Y moves up. It applies after attachment with the additional
+`\furiap` gap suppressed, and supports overlap. Its axes scale with the base
+text's `\fscx`, `\fscy` and `\scale`. A paired horizontal reading follows the
+opposite side when a manual displacement takes the normal reading across the
+base. An active `\furipos` takes precedence over `\furim` in either order.
+Clear it with `\furipos()` to use the active margins or the saved position of a
+legacy style. `\r` restores the target style's defaults.
 
 `\furiplaceauto0` is the default. `\furiplaceauto1` selects outward ordinary
 furigana **only when the event has exactly two laid-out text lines**, including
 lines produced by wrapping: field 2 goes above the visual top line and below
 the visual bottom line. Field 3 always goes on the opposite side. One line and
-three or more lines retain normal placement, including `\furipos`. In the
-two-line case the automatic rule selects the side; manual X/Y offsets still
-apply, constrained to that side by visual clearance. These controls are
-captured per group and reset with `\r` like the other furigana properties.
+three or more lines retain the usual attachment sides. The margin uses the
+side selected for the visual line. Physical inline offsets apply from that
+attachment and can cross it.
 
 `\furichangepos` has three vertical layout modes. The default remains 0:
 
@@ -245,7 +264,7 @@ furigana keeps its normal width. The base advance is kept unchanged.
 
 ```ass
 {\furi1}<明日|あした>また会う
-{\furi1\furis45\furifsp1\furipos(0,3)}<明日|あした>また会う
+{\furi1\furis45\furifsp1\furim(0,3)}<明日|あした>また会う
 {\furi0}<A|B>
 {\furi1\furistyle0}<水鏡|みずかがみ><心誘う|こころいざなう>
 {\furi1\furistyle1}<水鏡|みずかがみ><心誘う|こころいざなう>

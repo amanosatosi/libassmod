@@ -150,6 +150,7 @@ int main(int argc, char **argv)
         return 1;
     int ruby = !strncmp(workload, "furi-", 5);
     int metadata = !strcmp(workload, "furi-metadata");
+    int legacy_position = !strcmp(workload, "furi-legacy-position");
     int gradient = !strncmp(workload, "gradient-", 9) || expression_style;
     int gradient_metadata = !strcmp(workload, "gradient-metadata");
     const char *gradient_tags = "{\\grd(45,&HFF0000&,&H0000FF&)\\1gra(0,&H00&,&H40&)}";
@@ -177,6 +178,7 @@ int main(int argc, char **argv)
         expression_style ? (expression ?
             "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\grds(($width-$width)+24)}\n" :
             "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\grds24}\n") :
+        legacy_position ? "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\furipos(1,-2)\\furis70}\n" :
         metadata ? "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\furis70}\n" :
         gradient_metadata ? "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\grd(45,&HFF0000&,&H0000FF&)\\1gra(0,&H00&,&H40&)}\n" : "");
     for (int i = 0; i < event_count; i++) {
@@ -186,7 +188,9 @@ int main(int argc, char **argv)
             !strcmp(workload, "ta-multiline") ? "{\\ta7}" :
             !strcmp(workload, "ta-explicit") ? "{\\ta7}" :
             !strcmp(workload, "gradient-box-complex") ? "{\\bs4\\boxp10\\boxr6\\bbs2\\2bbs2\\bbgrd(45,&HFF0000&,&H0000FF&)\\4grd(0,&H00FF00&,&HFFFFFF&)\\frx20\\fry15\\frz25\\fax.1}" :
-            ruby ? (metadata ? "" : "{\\furis70}") :
+            !strcmp(workload, "furi-zero-margin") ? "{\\furis70\\furim(0,0)}" :
+            !strcmp(workload, "furi-margin") ? "{\\furis70\\furim(3,6)}" :
+            ruby ? (metadata || legacy_position ? "" : "{\\furis70}") :
             !strcmp(workload, "gradient-borders") ? "{\\bord2\\2bs3\\2bgrd(45,&HFF0000&,&H0000FF&)\\3bs2\\3bgrd(0,&H00FF00&,&HFFFFFF&)}" :
             gradient ? (gradient_metadata ? "" : gradient_tags) :
             !strcmp(workload, "vertical-inline") ? "{\\vert1\\vtype2\\vsp2\\vcolsp8}" :

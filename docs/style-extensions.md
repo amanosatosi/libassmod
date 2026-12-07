@@ -39,7 +39,7 @@ The supported set contains typed event-layout defaults and persistent, pointer-f
 | `\1bsc`…`\10bsc` | Flat waiting karaoke border colors; `\1bsc` aliases `\3sc` inline |
 | `\furi`, `\furis`, `\furisx`, `\furisy` | Enable furigana and set reading scale |
 | `\furifsp`, `\furistyle` | Reading spacing and style |
-| `\furipos(x,y)`, `\furiap` | Reading offset and automatic placement |
+| `\furim(x,y)`, `\furiap` | Attachment-relative reading margins and automatic gap |
 | `\furiplaceauto`, `\furichangepos` | Existing automatic reading placement policies |
 | `\1bs`…`\10bs`, `\Nbsx`, `\Nbsy` | Native border-layer sizes and axes, N=1…10 |
 | `\1bc`…`\10bc`, `\1ba`…`\10ba` | Flat native border colors and alpha |
@@ -47,6 +47,26 @@ The supported set contains typed event-layout defaults and persistent, pointer-f
 | `\box`, `\boxp`, `\boxpx`, `\boxpy`, `\boxr` | Box mode, padding and corner radius |
 | `\bbs`, `\bbc`, `\bba` | First box-border layer size, flat color and alpha |
 | `\1bbs`…`\10bbs`, `\Nbbc`, `\Nbba` | Box-border layer defaults, N=1…10 |
+
+### Furigana margin metadata
+
+Yoake and Aegisub Toshi-ban can write the style controls **Along text (X)**
+and **Distance from text (Y)** as `\furim(x,y)` in the style's
+`mangetsu-style` comment. Use signed script-unit values and preserve fractional
+precision. New styles default to `\furim(0,0)`. Positive Y adds distance
+on the reading's resolved attachment side in horizontal and vertical text.
+
+```ass
+Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\furim(2.5,-1)}
+```
+
+The renderer still reads older style-level `\furipos` comments using their
+original physical offsets and clearance rules. The last valid positioning
+declaration supplies the effective style default when a style contains both
+forms. Editor controls and newly generated comments should use `\furim`.
+Old physical values require author review before migration to attachment
+margins. Inline `\furipos` remains available as a physical positioning
+override. See [furigana positioning](furigana-extension.md#tags).
 
 All admitted tags use the existing Mangetsu override parser and rendering
 semantics. `\boxp10` sets all four sides; `\boxpx10\boxpy20` sets the two axes

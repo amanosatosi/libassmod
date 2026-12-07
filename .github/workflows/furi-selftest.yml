@@ -35,11 +35,13 @@ jobs:
   style-performance:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PERF_BASELINE_SHA: ${{ github.ref_name == 'codex/furigana-margins' && 'd1153554ae4184726fdcc82c752ef4606800ffe4' || '4710449b1ab248ab0efd6ef32f45f543c450ebec' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 4710449b1ab248ab0efd6ef32f45f543c450ebec
+          ref: ${{ env.PERF_BASELINE_SHA }}
           path: .bench-baseline
       - name: Install benchmark dependencies
         run: |
@@ -58,8 +60,8 @@ jobs:
           done
       - name: Compare warmed baseline and candidate rendering
         env:
-          COMPARE_EXPRESSIONS: '1'
-          PERF_BASELINE_SHA: 4710449b1ab248ab0efd6ef32f45f543c450ebec
+          COMPARE_EXPRESSIONS: ${{ github.ref_name != 'codex/furigana-margins' && '1' || '' }}
+          COMPARE_FURIGANA_MARGINS: ${{ github.ref_name == 'codex/furigana-margins' && '1' || '' }}
         run: |
           python3 .github/scripts/compare-style-performance.py \
             ./perf-build-baseline/style-bench ./perf-build-candidate/style-bench \
