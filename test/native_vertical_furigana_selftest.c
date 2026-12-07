@@ -217,9 +217,12 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
     pair(lib, r, "{" VERT "\\furim(1,2)\\t(0,1000,\\scale200)}<漢字漢字|か>",
          "{" VERT "\\furim(1,2)\\scale125}<漢字漢字|か>",
          rgba, true, "animated object scale affects the whole attachment");
-    pair(lib, r, "{" ANCHOR "\\fscx150\\fscy75\\furim(8,6)}<漢字漢字|か>{\\vert1}",
+    pair(lib, r, "{" ANCHOR "\\fscx150\\fscy75\\furim(8,6)\\vert1}<漢字漢字|か>",
          "{" VERT "\\fscx150\\fscy75\\furim(8,6)}<漢字漢字|か>",
-         rgba, true, "margin uses the final event orientation");
+         rgba, true, "margin uses orientation selected before the first visible unit");
+    pair(lib, r, "{" ANCHOR "\\furim(8,6)}<漢字漢字|か>{\\vert1}",
+         "{" ANCHOR "\\furim(8,6)}<漢字漢字|か>",
+         rgba, true, "a mid-event vertical override cannot reflow earlier ruby");
     pair(lib, r, "{" ANCHOR "\\furim(3,4)\\furim(,30,50)}<漢字漢字|か>",
          "{" ANCHOR "\\furim(3,4)}<漢字漢字|か>", rgba, true, "incomplete margin pair is ignored");
     check(render(lib, r, "{" VERT "\\fscx150\\fscy75}漢字漢字", 0, rgba, false, &base) &&
