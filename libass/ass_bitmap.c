@@ -103,14 +103,73 @@ static void border_edge_line(const uint8_t *src, ptrdiff_t step,
 static void border_distance_line(float *dist, ptrdiff_t stride, int length,
                                  BorderDistanceSite *sites)
 {
+    // Slanted edges rarely repeat heights. Sample a few pairs to avoid
+    // run bookkeeping on these lines and on very large float coordinates.
+    bool runs = false;
+    if (length <= (1 << 23)) {
+        int step = length / 16 + 1;
+        for (int i = 1; i < length; i += step) {
+            float v = dist[i * stride];
+            if (isfinite(v) && v == dist[(i - 1) * stride]) {
+                runs = true;
+                break;
+            }
+        }
+    }
     int count = 0;
+    if (!runs) {
+        for (int i = 0; i < length; i++) {
+            float height = dist[i * stride];
+            if (!isfinite(height))
+                continue;
+            float start = -INFINITY;
+            while (count) {
+                const BorderDistanceSite *last = &sites[count - 1];
+                start = 0.5f * (i + last->index +
+                                (height - last->height) / (i - last->index));
+                if (start > last->start)
+                    break;
+                count--;
+            }
+            sites[count] = (BorderDistanceSite) {
+                i, i, height, count ? start : -INFINITY,
+            };
+            count++;
+        }
+        if (!count)
+            return;
+        int site = 0;
+        for (int i = 0; i < length; i++) {
+            while (site + 1 < count && sites[site + 1].start < i)
+                site++;
+            float delta = i - sites[site].index;
+            dist[i * stride] = delta * delta + sites[site].height;
+        }
+        return;
+    }
+    int run_end = -1;
     for (int i = 0; i < length; i++) {
         float height = dist[i * stride];
         if (!isfinite(height))
             continue;
+        if (i > run_end) {
+            run_end = i;
+            while (run_end + 1 < length && dist[(run_end + 1) * stride] == height)
+                run_end++;
+        }
         float start = -INFINITY;
         while (count) {
             BorderDistanceSite *last = &sites[count - 1];
+            /* Equal-height neighbours intersect at j + 1/2. If even
+             * the farthest candidate j before run_end meets the preceding
+             * site k at or after j + 1/2, all those candidates would be
+             * popped by their successors. The test (height-H)/(j-k) >=
+             * j-k+1 is monotone as the separation shrinks. */
+            if (run_end > i + 1 && last->start <= i) {
+                int d = run_end - 1 - last->end;
+                if ((height - last->height) / d >= d + 1)
+                    i = run_end;
+            }
             start = 0.5f * (i + last->end +
                             (height - last->height) / (i - last->end));
             if (last->end == last->index) {
@@ -120,17 +179,19 @@ static void border_distance_line(float *dist, ptrdiff_t stride, int length,
             } else if (start > last->end - 0.5f) {
                 break;
             } else {
-                last->end--;
+                // The symmetric test can discard the whole equal-height
+                // tail. Its first site has an independent start.
+                int d = i - last->index - 1;
+                if (last->end > last->index + 1 && (last->height - height) / d >= d + 1)
+                    last->end = last->index;
+                else
+                    last->end--;
             }
         }
         /* Consecutive sites at equal height intersect at half integers.
          * Once the first is on the envelope before the next crossing,
-         * append the entire run. Its tail can still be popped individually.
-         * Above 2^23 the original float midpoints need not be exact. */
-        int end = i;
-        if ((!count || start < i + 0.5f) && length <= (1 << 23))
-            while (end + 1 < length && dist[(end + 1) * stride] == height)
-                end++;
+         * append the entire run. Its tail can still be popped individually. */
+        int end = !count || start < i + 0.5f ? run_end : i;
         sites[count] = (BorderDistanceSite) {
             i, end, height, count ? start : -INFINITY,
         };
@@ -143,6 +204,13 @@ static void border_distance_line(float *dist, ptrdiff_t stride, int length,
     for (int site = 0; site < count; site++) {
         BorderDistanceSite s = sites[site];
         float next = site + 1 < count ? sites[site + 1].start : INFINITY;
+        for (; i < s.index && i <= next; i++) {
+            float delta = i - s.index;
+            dist[i * stride] = delta * delta + s.height;
+        }
+        // The original input already holds s.height throughout this run.
+        if (i <= s.end && next >= s.end)
+            i = s.end + 1;
         for (; i < length && i <= next; i++) {
             float delta = i - FFMINMAX(i, s.index, s.end);
             dist[i * stride] = delta * delta + s.height;
