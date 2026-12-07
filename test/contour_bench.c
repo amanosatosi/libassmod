@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <sys/resource.h>
 #include "ass.h"
 
 static void quiet(int level, const char *fmt, va_list args, void *data) {}
@@ -80,15 +79,24 @@ int main(int argc, char **argv)
         ass_free_images_rgba(list);
         if (timed && !check) {
             double ms = (seconds(CLOCK_MONOTONIC) - t) * 1000;
-            struct rusage usage;
-            getrusage(RUSAGE_SELF, &usage);
-            printf("%.6f %.6f %ld\n", ms, (seconds(CLOCK_PROCESS_CPUTIME_ID) - cpu) * 1000,
-                   usage.ru_maxrss);
+            printf("%.6f %.6f\n", ms, (seconds(CLOCK_PROCESS_CPUTIME_ID) - cpu) * 1000);
         }
     }
     if (!track || !feof(stdin)) return 1;
     ass_free_track(track);
     ass_renderer_done(r);
     ass_library_done(lib);
+    if (!check) {
+        // ru_maxrss may include the Python launcher's pre-exec high water.
+        FILE *status = fopen("/proc/self/status", "r");
+        char line[256];
+        long peak = 0;
+        if (!status) return 1;
+        while (fgets(line, sizeof(line), status))
+            if (sscanf(line, "VmHWM: %ld", &peak) == 1) break;
+        fclose(status);
+        if (!peak) return 1;
+        printf("%ld\n", peak);
+    }
     return fflush(stdout) || ferror(stdout);
 }

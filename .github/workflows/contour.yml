@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build pkg-config nasm libfreetype6-dev libfribidi-dev libharfbuzz-dev libfontconfig1-dev
           mkdir results
-          { git rev-parse HEAD; git -C baseline rev-parse HEAD; uname -a; cat /etc/os-release; lscpu; cc --version; meson --version; sha256sum compare/test/font1.ttf; } | tee results/environment.txt
+          { git rev-parse HEAD; git -C baseline rev-parse HEAD; uname -a; cat /etc/os-release; lscpu; cc --version; meson --version; sha256sum compare/test/font1.ttf test/fonts/NotoSansMyanmar-Regular.ttf; } | tee results/environment.txt
       - name: Build separate instrumented copies
         run: |
           mkdir candidate

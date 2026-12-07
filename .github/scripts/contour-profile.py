@@ -18,6 +18,7 @@ header = """
 #include <time.h>
 typedef struct { uint64_t start, children; int id; } Probe;
 extern uint64_t calls[], elapsed[], nested, hits, misses, cuts, peak, fields, reused;
+extern uint64_t boundary_hits, boundary_cuts, boundary_peak;
 static inline uint64_t ticks(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -55,6 +56,10 @@ for file, funcs in groups.items():
 }''')
         assert all(x in src for x in ('hits++', 'misses++', 'cuts++', 'peak = cache'))
     if file == 'ass_bitmap':
+        src = src.replace('memcpy(dist, entry->distance,', 'boundary_hits++; memcpy(dist, entry->distance,')
+        src = src.replace('cache->bytes -= entry->bytes;', 'boundary_cuts++; cache->bytes -= entry->bytes;')
+        src = src.replace('cache->bytes += bytes;', '''cache->bytes += bytes;
+    if (cache->bytes > boundary_peak) boundary_peak = cache->bytes;''')
         src = src.replace('if (reuse_inner) {', 'if (reuse_inner) { reused++;')
         src = src.replace('map->next = NULL;', 'fields++; map->next = NULL;')
     path.write_text(header + src)
@@ -63,6 +68,7 @@ Path(sys.argv[2]).write_text(header + """
 #include <stdio.h>
 #include <stdlib.h>
 uint64_t calls[64], elapsed[64], nested, hits, misses, cuts, peak, fields, reused;
+uint64_t boundary_hits, boundary_cuts, boundary_peak;
 static uint64_t allocs, bytes, alloc_ns;
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
@@ -78,7 +84,8 @@ __attribute__((destructor)) static void report(void) {
     const char *labels[] = {""" + ','.join(f'"{n}"' for n in names) + r"""};
     for (int i = 0; i < sizeof(labels)/sizeof(*labels); i++)
         fprintf(stderr, "%s %lu %lu\n", labels[i], calls[i], elapsed[i]);
-    fprintf(stderr, "stats %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
-            hits, misses, cuts, peak, fields, reused, allocs, bytes, alloc_ns);
+    fprintf(stderr, "stats %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
+            hits, misses, cuts, peak, fields, reused, allocs, bytes, alloc_ns,
+            boundary_hits, boundary_cuts, boundary_peak);
 }
 """)
