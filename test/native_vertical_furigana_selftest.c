@@ -139,9 +139,9 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
     for (int vertical = 0; vertical < 2; vertical++)
         for (int reverse = 0; reverse < 2; reverse++) {
             const char *reading = reverse ? "||か" : "|か";
-            snprintf(plain, sizeof(plain), "{" ANCHOR "\\vert%d\\fscx150\\fscy75}%s",
+            snprintf(plain, sizeof(plain), "{" ANCHOR "\\vert%d\\fscx150\\fscy75\\scale125}%s",
                      vertical, stem);
-            snprintf(zero, sizeof(zero), "{" ANCHOR "\\vert%d\\fscx150\\fscy75}<%s%s>",
+            snprintf(zero, sizeof(zero), "{" ANCHOR "\\vert%d\\fscx150\\fscy75\\scale125}<%s%s>",
                      vertical, stem, reading);
             check(render(lib, r, plain, 0, rgba, false, &base) &&
                   render(lib, r, zero, 0, rgba, false, &automatic), "automatic margin control");
@@ -149,14 +149,17 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
             for (int sign = -1; sign <= 1; sign++) {
                 double along = sign * 8.0, distance = sign * 2.5;
                 snprintf(variant, sizeof(variant),
-                         "{" ANCHOR "\\vert%d\\fscx150\\fscy75\\furim(%.1f,%.1f)}<%s%s>",
+                         "{" ANCHOR "\\vert%d\\fscx150\\fscy75\\scale125\\furim(%.1f,%.1f)}<%s%s>",
                          vertical, along, distance, stem, reading);
                 check(render(lib, r, variant, 0, rgba, false, &edited), "margin render");
                 Bounds moved = bounds(&edited, &base, -1, 0, W);
                 double side = reverse ? -1 : 1;
-                check(shifted(at, moved, 1.5 * (vertical ? distance * side : along),
-                                       0.75 * (vertical ? along : -distance * side)),
-                      "signed reading-axis and outward movement at asymmetric scale");
+                bool ok = shifted(at, moved, 1.875 * (vertical ? distance * side : along),
+                                     0.9375 * (vertical ? along : -distance * side));
+                if (!ok)
+                    fprintf(stderr, "%s moved by %d,%d\n", variant,
+                            moved.x0 - at.x0, moved.y0 - at.y0);
+                check(ok, "signed reading-axis and outward movement at asymmetric object scale");
                 if (!sign)
                     check(equal(&automatic, &edited), "zero margin is pixel identical");
             }
@@ -167,7 +170,24 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
         snprintf(variant, sizeof(variant), "{" ANCHOR "\\furiplaceauto1\\furichangepos%d\\furim(0,0)}"
                  "<漢字|か|カ>\\N<漢字|か|カ>", mode);
         pair(lib, r, zero, variant, rgba, true, "two lines in compact, block and strict modes");
+        snprintf(variant, sizeof(variant), "{" ANCHOR "\\furiplaceauto1\\furichangepos%d\\furim(0,12)}"
+                 "<漢字|か|カ>\\N<漢字|か|カ>", mode);
+        pair(lib, r, zero, variant, rgba, false, "occupied readings move in each spacing mode");
     }
+
+    const char *lines = "漢字漢字\\N{\\1c&HFF0000&}漢字漢字";
+    const char *ruby_lines = "<漢字漢字|か>\\N{\\1c&HFF0000&}<漢字漢字|か>";
+    snprintf(plain, sizeof(plain), "{" ANCHOR "\\furiplaceauto1}%s", lines);
+    snprintf(zero, sizeof(zero), "{" ANCHOR "\\furiplaceauto1}%s", ruby_lines);
+    snprintf(variant, sizeof(variant), "{" ANCHOR "\\furiplaceauto1\\furim(0,8)}%s", ruby_lines);
+    check(render(lib, r, plain, 0, rgba, false, &base) &&
+          render(lib, r, zero, 0, rgba, false, &automatic) &&
+          render(lib, r, variant, 0, rgba, false, &edited), "outward multiline controls");
+    check(shifted(bounds(&automatic, &base, 0, 0, W),
+                  bounds(&edited, &base, 0, 0, W), 0, -8) &&
+          shifted(bounds(&automatic, &base, 2, 0, W),
+                  bounds(&edited, &base, 2, 0, W), 0, 8),
+          "outward margin follows both resolved visual lines");
 
     const char *paired = "{" ANCHOR "\\vert1}<漢字漢字|か|か>";
     check(render(lib, r, paired, 0, rgba, false, &automatic) &&
