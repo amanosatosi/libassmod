@@ -37,17 +37,25 @@
 
 
 typedef struct {
-    int index;
+    int index, end;
     float height, start;
 } BorderDistanceSite;
 
-static inline unsigned border_coverage(const Bitmap *mask, int x, int y)
+/* Include the one-pixel halo consumed by the crossing interpolation.
+ * A tightly packed copy removes clipping and origin arithmetic from both
+ * edge passes and keeps tile padding out of the geometry key. */
+static void border_coverage(const Bitmap *mask, ASS_Rect bounds,
+                            uint8_t *coverage, int pitch, int rows)
 {
-    int64_t dx = (int64_t) x - mask->left;
-    int64_t dy = (int64_t) y - mask->top;
-    if (!mask->buffer || dx < 0 || dx >= mask->w || dy < 0 || dy >= mask->h)
-        return 0;
-    return mask->buffer[dy * mask->stride + dx];
+    int64_t x = (int64_t) mask->left - bounds.x_min + 1;
+    int64_t y = (int64_t) mask->top - bounds.y_min + 1;
+    int64_t left = FFMAX(0, x), right = FFMIN(pitch, x + mask->w);
+    memset(coverage, 0, (size_t) pitch * rows);
+    if (!mask->buffer || left >= right)
+        return;
+    for (int64_t j = FFMAX(0, y); j < FFMIN(rows, y + mask->h); j++)
+        memcpy(coverage + j * pitch + left,
+               mask->buffer + (j - y) * mask->stride + (left - x), right - left);
 }
 
 static void border_edge_interval(float *dist, ptrdiff_t stride, int first, int end,
@@ -67,15 +75,14 @@ static void border_edge_interval(float *dist, ptrdiff_t stride, int first, int e
 
 /* Interpolate the 50%-coverage crossings along each raster line. Between
  * crossings, the nearer endpoint gives the squared distance along the line. */
-static void border_edge_line(const Bitmap *mask, int x, int y, bool vertical,
+static void border_edge_line(const uint8_t *src, ptrdiff_t step,
                              int length, float *dist, ptrdiff_t stride)
 {
-    int dx = !vertical, dy = vertical;
-    int previous = border_coverage(mask, x - dx, y - dy);
+    int previous = src[-step];
     int first = 0;
     float left = -INFINITY;
-    for (int i = 0; i < length; i++, x += dx, y += dy) {
-        int coverage = border_coverage(mask, x, y);
+    for (int i = 0; i < length; i++, src += step) {
+        int coverage = *src;
         if ((previous >= 128) != (coverage >= 128)) {
             float right = i - 1 + (127.5f - previous) / (coverage - previous);
             border_edge_interval(dist, stride, first, i, left, right);
@@ -84,7 +91,7 @@ static void border_edge_line(const Bitmap *mask, int x, int y, bool vertical,
         }
         previous = coverage;
     }
-    int coverage = border_coverage(mask, x, y);
+    int coverage = *src;
     float right = (previous >= 128) != (coverage >= 128) ?
         length - 1 + (127.5f - previous) / (coverage - previous) : INFINITY;
     border_edge_interval(dist, stride, first, length, left, right);
@@ -103,26 +110,43 @@ static void border_distance_line(float *dist, ptrdiff_t stride, int length,
             continue;
         float start = -INFINITY;
         while (count) {
-            const BorderDistanceSite *last = &sites[count - 1];
-            start = 0.5f * (i + last->index +
-                            (height - last->height) / (i - last->index));
-            if (start > last->start)
+            BorderDistanceSite *last = &sites[count - 1];
+            start = 0.5f * (i + last->end +
+                            (height - last->height) / (i - last->end));
+            if (last->end == last->index) {
+                if (start > last->start)
+                    break;
+                count--;
+            } else if (start > last->end - 0.5f) {
                 break;
-            count--;
+            } else {
+                last->end--;
+            }
         }
+        /* Consecutive sites at equal height intersect at half integers.
+         * Once the first is on the envelope before the next crossing,
+         * append the entire run. Its tail can still be popped individually.
+         * Above 2^23 the original float midpoints need not be exact. */
+        int end = i;
+        if ((!count || start < i + 0.5f) && length <= (1 << 23))
+            while (end + 1 < length && dist[(end + 1) * stride] == height)
+                end++;
         sites[count] = (BorderDistanceSite) {
-            i, height, count ? start : -INFINITY,
+            i, end, height, count ? start : -INFINITY,
         };
+        i = end;
         count++;
     }
     if (!count)
         return;
-    int site = 0;
-    for (int i = 0; i < length; i++) {
-        while (site + 1 < count && sites[site + 1].start < i)
-            site++;
-        float delta = i - sites[site].index;
-        dist[i * stride] = delta * delta + sites[site].height;
+    int i = 0;
+    for (int site = 0; site < count; site++) {
+        BorderDistanceSite s = sites[site];
+        float next = site + 1 < count ? sites[site + 1].start : INFINITY;
+        for (; i < length && i <= next; i++) {
+            float delta = i - FFMINMAX(i, s.index, s.end);
+            dist[i * stride] = delta * delta + s.height;
+        }
     }
 }
 
@@ -131,12 +155,20 @@ static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
                                   BorderDistanceSite *sites)
 {
     int w = bounds.x_max - bounds.x_min, h = bounds.y_max - bounds.y_min;
-    for (int y = 0; y < h; y++)
-        border_edge_line(mask, bounds.x_min, bounds.y_min + y, false,
-                         w, dist + (size_t) y * w, 1);
+    int pitch = w + 2;
+    uint8_t *coverage = (uint8_t *) (sites + FFMAX(w, h));
+    border_coverage(mask, bounds, coverage, pitch, h + 2);
+    const uint8_t *src = coverage + pitch + 1;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = src + (size_t) y * pitch;
+        float *out = dist + (size_t) y * w;
+        if (y && !memcmp(row - 1, row - pitch - 1, pitch))
+            memcpy(out, out - w, w * sizeof(float));
+        else
+            border_edge_line(row, 1, w, out, 1);
+    }
     for (int x = 0; x < w; x++) {
-        border_edge_line(mask, bounds.x_min + x, bounds.y_min, true,
-                         h, vertical + x, w);
+        border_edge_line(src + x, pitch, h, vertical + x, w);
         border_distance_line(dist + x, w, h, sites);
     }
     for (int y = 0; y < h; y++)
@@ -144,10 +176,10 @@ static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
 
     // The sign records which side of the boundary contains the pixel centre.
     size_t i = 0;
-    for (int y = bounds.y_min; y < bounds.y_max; y++) {
-        for (int x = bounds.x_min; x < bounds.x_max; x++, i++) {
+    for (int y = 0; y < h; y++, src += pitch) {
+        for (int x = 0; x < w; x++, i++) {
             float distance = FFMIN(dist[i], vertical[i]);
-            dist[i] = border_coverage(mask, x, y) >= 128 ? -distance : distance;
+            dist[i] = src[x] >= 128 ? -distance : distance;
         }
     }
 }
@@ -169,7 +201,7 @@ bool ass_border_depth_begin(const Bitmap *inner, ASS_Rect bounds,
     }
     size_t count = (size_t) (w * h);
     size_t size = 3 * count * sizeof(float) +
-        FFMAX(w, h) * sizeof(BorderDistanceSite);
+        FFMAX(w, h) * sizeof(BorderDistanceSite) + (w + 2) * (h + 2);
     if (scratch->size < size) {
         void *data = realloc(scratch->data, size);
         if (!data)
