@@ -844,6 +844,89 @@ static inline GradientBorderSample sample_border_depth(const BorderDepthMap *map
     };
 }
 
+static bool depth_endpoint(const MangetsuGradientLayer *paint)
+{
+    return !paint->active || (paint->coordinate_mode == MANGETSU_GRADIENT_ATTACHED &&
+                              paint->direction_mode != GRADIENT_DIRECTION_ANGLE);
+}
+
+static bool depth_only(const MangetsuGradientLayer *paint,
+                       const MangetsuGradientSlideSampler *slide)
+{
+    if (!slide)
+        return depth_endpoint(paint);
+    if (!depth_endpoint(slide->source.paint))
+        return false;
+    for (int i = 0; i < slide->count; i++) {
+        const MangetsuGradientSlideStep *step = &slide->steps[i];
+        if (!depth_endpoint(step->target.paint) ||
+                (step->direction_mode == GRADIENT_DIRECTION_ANGLE &&
+                 (step->dx || step->dy)))
+            return false;
+    }
+    return true;
+}
+
+/* Attached contours have no screen-space dependence. Memoize straight paint
+ * for this tile only, using the full stored depth and (for wipes) thickness.
+ * Hash collisions merely resample. Coverage still applies per pixel. */
+static void paint_depth_tile(ASS_ImageRGBA *img, const uint8_t *mask, int stride,
+                             int valid_w, int valid_h, const BorderDepthMap *map,
+                             int x0, int y0, uint32_t base, const CombinedBitmapInfo *info,
+                             const MangetsuGradientLayer *rgb, const MangetsuGradientLayer *alpha,
+                             const MangetsuGradientSlideSampler *rs,
+                             const MangetsuGradientSlideSampler *as)
+{
+    struct { uint32_t key, color; } table[1024];
+    uint8_t valid[1024] = {0};
+    ASS_Rect b = map->bounds;
+    int pitch = b.x_max - b.x_min;
+    for (int y = 0; y < img->h; y++) {
+        uint8_t *row = img->rgba + (size_t) y * img->stride;
+        const uint8_t *src = mask + (size_t) y * stride;
+        int iy = FFMINMAX(y0 + y, b.y_min, b.y_max - 1);
+        const BorderDepthPixel *line = map->pixels + (size_t) (iy - b.y_min) * pitch;
+        int n = y < valid_h ? valid_w : 0;
+        for (int x = 0; x < n; x++, row += 4) {
+            if (!src[x]) {
+                memset(row, 0, 4);
+                continue;
+            }
+            int ix = FFMINMAX(x0 + x, b.x_min, b.x_max - 1);
+            BorderDepthPixel p = line[ix - b.x_min];
+            if (iy != y0 + y || ix != x0 + x)
+                p.depth = 65535;
+            uint32_t key = p.depth;
+            if (rs || as)
+                key |= (uint32_t) p.thickness << 16;
+            unsigned slot = (key * UINT32_C(2654435769)) >> 22;
+            if (!valid[slot] || table[slot].key != key) {
+                GradientBorderSample sample = {p.depth * (1.0 / 65535), p.thickness * 0.25};
+                uint32_t color = rs ? ass_gradient_slide_sample_border(
+                    rs, 0, 0, 0, 0, base, false, sample) : rgb ?
+                    ass_mangetsu_gradient_sample_depth(rgb, 0, 0, sample.depth, base, false) : base;
+                ass_apply_fade_color(&color, info->fade_color);
+                uint8_t a = as ? ass_gradient_slide_sample_border(
+                    as, 0, 0, 0, 0, _a(base), true, sample) : alpha ?
+                    ass_mangetsu_gradient_sample_depth(alpha, 0, 0, sample.depth, _a(base), true) :
+                    _a(base);
+                if (info->fade)
+                    a = mult_alpha(a, info->fade);
+                valid[slot] = 1;
+                table[slot].key = key;
+                table[slot].color = (color & 0xFFFFFF00u) | (255 - a);
+            }
+            uint32_t color = table[slot].color;
+            uint8_t a = src[x] * _a(color) / 255;
+            row[0] = _r(color) * a / 255;
+            row[1] = _g(color) * a / 255;
+            row[2] = _b(color) * a / 255;
+            row[3] = a;
+        }
+        memset(row, 0, (size_t) (img->w - n) * 4);
+    }
+}
+
 static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
                                          CombinedBitmapInfo *info,
                                          const uint8_t *mask, int w, int h,
@@ -1073,6 +1156,20 @@ static ASS_ImageRGBA *render_bitmap_rgba(RenderContext *state,
     if (fade > 0)
         style_alpha = mult_alpha(style_alpha, fade);
     uint8_t style_opacity = 255 - style_alpha;
+
+    if (depth_map && !use_tag_image && !use_polka && !blend_rgb &&
+            (int64_t) w * h >= 256 &&
+            (color_depth ? depth_only(mangetsu, slide_color ? &color_slide : NULL) :
+                           !use_mangetsu && !vals->color_enabled) &&
+            (alpha_depth ? depth_only(mangetsu_alpha, slide_alpha ? &alpha_slide : NULL) :
+                           !use_mangetsu_alpha && !vals->alpha_enabled)) {
+        int valid_w = FFMIN(w, FFMAX((int64_t) full_w - src_x, 0));
+        paint_depth_tile(img, mask, stride, valid_w, vis_h, depth_map,
+                         depth_x, depth_y, base_color, info,
+                         color_depth ? mangetsu : NULL, alpha_depth ? mangetsu_alpha : NULL,
+                         slide_color ? &color_slide : NULL, slide_alpha ? &alpha_slide : NULL);
+        return img;
+    }
 
     // Flat paint needs neither gradient coordinates nor per-pixel color fade.
     // Keep the generic path's exact truncation for every mask coverage value,
