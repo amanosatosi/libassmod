@@ -150,14 +150,10 @@ static void border_distance_line(float *dist, ptrdiff_t stride, int length,
     }
 }
 
-static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
-                                  float *dist, float *vertical,
-                                  BorderDistanceSite *sites)
+static void border_mask_distances(const uint8_t *coverage, int w, int h,
+                                  float *dist, float *vertical, BorderDistanceSite *sites)
 {
-    int w = bounds.x_max - bounds.x_min, h = bounds.y_max - bounds.y_min;
     int pitch = w + 2;
-    uint8_t *coverage = (uint8_t *) (sites + FFMAX(w, h));
-    border_coverage(mask, bounds, coverage, pitch, h + 2);
     const uint8_t *src = coverage + pitch + 1;
     for (int y = 0; y < h; y++) {
         const uint8_t *row = src + (size_t) y * pitch;
@@ -178,10 +174,90 @@ static void border_mask_distances(const Bitmap *mask, ASS_Rect bounds,
     size_t i = 0;
     for (int y = 0; y < h; y++, src += pitch) {
         for (int x = 0; x < w; x++, i++) {
-            float distance = FFMIN(dist[i], vertical[i]);
+            float distance = sqrtf(FFMIN(dist[i], vertical[i]));
             dist[i] = src[x] >= 128 ? -distance : distance;
         }
     }
+}
+
+typedef struct border_boundary {
+    uint64_t hash;
+    size_t bytes;
+    int w, h;
+    float distance[];
+} BorderBoundary;
+
+static void discard_boundary(BorderBoundaryCache *cache)
+{
+    BorderBoundary *entry = cache->entries[--cache->count];
+    cache->bytes -= entry->bytes;
+    free(entry);
+}
+
+void ass_clear_border_boundaries(BorderBoundaryCache *cache)
+{
+    while (cache->count)
+        discard_boundary(cache);
+    memset(cache, 0, sizeof(*cache));
+}
+
+/* Cache individual cumulative silhouettes, independent of filter state and
+ * all other rings. A hash only controls admission and shortlists candidates.
+ * Always compare the complete local domain, including both edge samples.
+ * Even adding empty space on the left can change float crossing rounding. */
+static void border_boundary(const Bitmap *mask, ASS_Rect bounds,
+                            BorderDepthScratch *scratch, float *dist)
+{
+    int w = bounds.x_max - bounds.x_min, h = bounds.y_max - bounds.y_min;
+    size_t count = (size_t) w * h, mask_size = (size_t) (w + 2) * (h + 2);
+    size_t bytes = sizeof(BorderBoundary) + count * sizeof(float) + mask_size;
+    float *vertical = (float *) scratch->data + 2 * count;
+    BorderDistanceSite *sites = (void *) (vertical + count);
+    uint8_t *coverage = (uint8_t *) (sites + FFMAX(w, h));
+    border_coverage(mask, bounds, coverage, w + 2, h + 2);
+    BorderBoundaryCache *cache = scratch->cache;
+    uint64_t hash = 0;
+    if (cache && bytes <= scratch->limit) {
+        hash = ass_mask_hash(coverage, mask_size);
+        for (unsigned i = 0; i < cache->count; i++) {
+            BorderBoundary *entry = cache->entries[i];
+            if (entry->hash != hash || entry->w != w || entry->h != h ||
+                    memcmp(entry->distance + count, coverage, mask_size))
+                continue;
+            memmove(cache->entries + 1, cache->entries, i * sizeof(entry));
+            cache->entries[0] = entry;
+            memcpy(dist, entry->distance, count * sizeof(float));
+            return;
+        }
+    }
+    border_mask_distances(coverage, w, h, dist, vertical, sites);
+    if (!cache || bytes > scratch->limit)
+        return;
+
+    // One-off animation frames should not displace reusable silhouettes.
+    unsigned history = sizeof(cache->recent) / sizeof(cache->recent[0]);
+    unsigned i = 0;
+    while (i < history && cache->recent[i] != hash)
+        i++;
+    cache->recent[cache->next++ % history] = hash;
+    if (i == history)
+        return;
+    while (cache->count == sizeof(cache->entries) / sizeof(cache->entries[0]) ||
+           cache->bytes > scratch->limit - bytes)
+        discard_boundary(cache);
+    BorderBoundary *entry = malloc(bytes);
+    if (!entry)
+        return;
+    entry->hash = hash;
+    entry->w = w;
+    entry->h = h;
+    entry->bytes = bytes;
+    memcpy(entry->distance, dist, count * sizeof(float));
+    memcpy(entry->distance + count, coverage, mask_size);
+    memmove(cache->entries + 1, cache->entries, cache->count * sizeof(entry));
+    cache->entries[0] = entry;
+    cache->count++;
+    cache->bytes += bytes;
 }
 
 bool ass_border_depth_begin(const Bitmap *inner, ASS_Rect bounds,
@@ -211,8 +287,7 @@ bool ass_border_depth_begin(const Bitmap *inner, ASS_Rect bounds,
     }
     scratch->inner_slot = 0;
     float *data = scratch->data;
-    border_mask_distances(inner, bounds, data, data + 2 * count,
-                          (void *) (data + 3 * count));
+    border_boundary(inner, bounds, scratch, data);
     return true;
 }
 
@@ -233,11 +308,10 @@ BorderDepthMap *ass_border_depth_end(const Bitmap *outer, ASS_Rect bounds,
     float *data = scratch->data;
     const float *di = data + scratch->inner_slot * count;
     float *dout = data + (1 - scratch->inner_slot) * count;
-    border_mask_distances(outer, bounds, dout, data + 2 * count,
-                          (void *) (data + 3 * count));
+    border_boundary(outer, bounds, scratch, dout);
     for (size_t i = 0; i < count; i++) {
         bool inside_inner = signbit(di[i]), inside_outer = signbit(dout[i]);
-        float a = sqrtf(fabsf(di[i])), b = sqrtf(fabsf(dout[i]));
+        float a = fabsf(di[i]), b = fabsf(dout[i]);
         float span = a + b;
         float depth;
         if (inside_inner)

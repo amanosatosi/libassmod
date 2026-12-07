@@ -469,6 +469,7 @@ void ass_renderer_done(ASS_Renderer *render_priv)
 
     ass_clear_repeated_geometry(render_priv);
     ass_cache_done(render_priv->cache.composite_cache);
+    ass_clear_border_boundaries(&render_priv->cache.boundaries);
     ass_cache_done(render_priv->cache.bitmap_cache);
     ass_cache_done(render_priv->cache.outline_cache);
     ass_cache_done(render_priv->cache.face_size_metrics_cache);
@@ -10675,6 +10676,12 @@ static void render_and_combine_glyphs(RenderContext *state, bool want_rgba)
             info->bitmaps[j].pos_o.x -= info->x;
             info->bitmaps[j].pos_o.y -= info->y;
             for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX - 1; layer++) {
+                // An absent ring has no position. Subtracting the event
+                // origin from zero would key the composite on translation.
+                if (info->filter.border_depth && !info->bitmaps[j].bm_border[layer]) {
+                    info->bitmaps[j].pos_border[layer] = (ASS_Vector) {0};
+                    continue;
+                }
                 info->bitmaps[j].pos_border[layer].x -= info->x;
                 info->bitmaps[j].pos_border[layer].y -= info->y;
             }
@@ -10845,7 +10852,10 @@ size_t ass_composite_construct(void *key, void *value, void *priv)
         for (int layer = 0; layer < ASS_BORDER_LAYERS_MAX; layer++)
             rectangle_reset(&depth_bounds[layer]);
     size_t depth_size = 0;
-    BorderDepthScratch depth_scratch = {0};
+    BorderDepthScratch depth_scratch = {
+        .cache = &render_priv->cache.boundaries,
+        .limit = render_priv->cache.composite_max_size / 8,
+    };
 
     size_t n_bm = 0;
     size_t n_bm_o[ASS_BORDER_LAYERS_MAX] = {0};
@@ -11893,7 +11903,10 @@ static void add_background(RenderContext *state, EventImages *event_images,
 
     BoxBorderRenderLayer layers[ASS_BORDER_LAYERS_MAX];
     int n_layers = collect_box_border_render_layers(state, glyph, layers);
-    BorderDepthScratch depth_scratch = {0};
+    BorderDepthScratch depth_scratch = {
+        .cache = &render_priv->cache.boundaries,
+        .limit = render_priv->cache.composite_max_size / 8,
+    };
     for (int i = n_layers - 1; i >= 0; i--) {
         const BoxBorderRenderLayer *layer = &layers[i];
         int paint_layer = layer->paint_layer;
@@ -13477,7 +13490,7 @@ static bool render_event(RenderContext *state, ASS_Event *event,
  */
 static void check_cache_limits(ASS_Renderer *priv, CacheStore *cache)
 {
-    ass_cache_cut(cache->composite_cache, cache->composite_max_size);
+    ass_cache_cut(cache->composite_cache, cache->composite_max_size - cache->boundaries.bytes);
     ass_cache_cut(cache->bitmap_cache, cache->bitmap_max_size);
     ass_cache_cut(cache->outline_cache, cache->glyph_max);
 }

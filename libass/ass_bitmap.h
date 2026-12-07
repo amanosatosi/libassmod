@@ -48,6 +48,17 @@ typedef struct border_depth_map {
 } BorderDepthMap;
 
 typedef struct {
+    struct border_boundary *entries[32];
+    uint64_t recent[128];
+    unsigned next, count;
+    size_t bytes;
+} BorderBoundaryCache;
+
+void ass_clear_border_boundaries(BorderBoundaryCache *cache);
+
+typedef struct {
+    BorderBoundaryCache *cache;
+    size_t limit;
     void *data;
     size_t size;
     unsigned inner_slot;

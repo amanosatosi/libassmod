@@ -27,6 +27,7 @@
 
 typedef struct cache Cache;
 typedef uint64_t ass_hashcode;
+ass_hashcode ass_mask_hash(const void *data, size_t size);
 
 #define ASS_BORDER_LAYERS_MAX 10
 

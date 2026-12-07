@@ -1112,6 +1112,7 @@ typedef struct {
     Cache *outline_cache;
     Cache *bitmap_cache;
     Cache *composite_cache;
+    BorderBoundaryCache boundaries;
     Cache *face_size_metrics_cache;
     Cache *metrics_cache;
     size_t glyph_max;

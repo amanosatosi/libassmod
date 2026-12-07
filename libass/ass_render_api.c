@@ -36,6 +36,7 @@ static void ass_reconfigure(ASS_Renderer *priv)
     priv->render_id++;
     ass_clear_repeated_geometry(priv);
     ass_cache_empty(priv->cache.composite_cache);
+    ass_clear_border_boundaries(&priv->cache.boundaries);
     ass_cache_empty(priv->cache.bitmap_cache);
     ass_cache_empty(priv->cache.outline_cache);
 
@@ -544,6 +545,7 @@ void ass_set_cache_limits(ASS_Renderer *render_priv, int glyph_max,
         composite_cache = COMPOSITE_CACHE_MAX_SIZE;
     }
     render_priv->cache.bitmap_max_size = bitmap_cache;
+    ass_clear_border_boundaries(&render_priv->cache.boundaries);
     render_priv->cache.composite_max_size = composite_cache;
     render_priv->rgba_output_max_size = bitmap_max > 0 ?
         bitmap_cache + composite_cache : RGBA_OUTPUT_MAX_SIZE;

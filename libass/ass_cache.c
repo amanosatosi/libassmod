@@ -42,6 +42,11 @@ static inline ass_hashcode ass_hash_buf(const void *buf, size_t len, ass_hashcod
     return wyhash(buf, len, hval, _wyp);
 }
 
+ass_hashcode ass_mask_hash(const void *data, size_t size)
+{
+    return ass_hash_buf(data, size, ASS_HASH_INIT);
+}
+
 // type-specific functions
 // create hash/compare functions for bitmap, outline and composite cache
 #define CREATE_HASH_FUNCTIONS
