@@ -608,10 +608,16 @@ typedef struct {
     bool enabled;
     double scale_x, scale_y, hspacing;
     int style;
-    double offset_x, offset_y;
-    bool auto_placement, position_explicit, place_auto;
+    double margin_x, margin_y;
+    bool auto_placement, place_auto;
     FuriPositionMode change_pos;
 } ASS_FuriganaStyle;
+
+typedef enum {
+    FURI_OFFSET_MARGIN,
+    FURI_OFFSET_MANUAL,
+    FURI_OFFSET_LEGACY,
+} FuriOffsetMode;
 
 enum {
     STYLE_LAYOUT_WRAP = 1 << 0,
@@ -659,7 +665,7 @@ typedef struct {
     double offset_y;
     double auto_gap;
     bool auto_placement;
-    bool position_explicit;
+    FuriOffsetMode offset_mode;
     bool has_internal_karaoke;
     FuriKaraokeRegion *karaoke_regions;
     int n_karaoke_regions;
@@ -915,8 +921,9 @@ struct render_context {
     int furi_style;
     double furi_offset_x;
     double furi_offset_y;
+    double furi_margin_x, furi_margin_y;
     bool furi_auto_placement;
-    bool furi_position_explicit;
+    FuriOffsetMode furi_offset_mode;
     bool furi_place_auto;
     FuriPositionMode furi_change_pos;
     const ASS_FuriganaStyle *furi_defaults;

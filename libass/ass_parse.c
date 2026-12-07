@@ -1756,6 +1756,8 @@ static double *gradient_slide_tag(RenderContext *state, char *p, char *end, char
 struct ass_style_extension {
     int n_values;
     ASS_FuriganaStyle furigana;
+    ASS_DVector legacy_furi_pos;
+    bool has_legacy_furi_pos;
     ASS_StyleLayout layout;
     int n_paints;
     StylePaintDefault *paints;
@@ -1788,9 +1790,9 @@ typedef struct StyleSlideExpression {
 static const StyleExtensionValue extension_fields[] = {
     EXT_FIELD(fshp), EXT_FIELD(ortho),
     EXT_FIELD(furi_enabled), EXT_FIELD(furi_scale_x), EXT_FIELD(furi_scale_y),
-    EXT_FIELD(furi_hspacing), EXT_FIELD(furi_style), EXT_FIELD(furi_offset_x),
-    EXT_FIELD(furi_offset_y), EXT_FIELD(furi_auto_placement),
-    EXT_FIELD(furi_position_explicit), EXT_FIELD(furi_place_auto),
+    EXT_FIELD(furi_hspacing), EXT_FIELD(furi_style), EXT_FIELD(furi_margin_x),
+    EXT_FIELD(furi_margin_y), EXT_FIELD(furi_auto_placement),
+    EXT_FIELD(furi_place_auto),
     EXT_FIELD(furi_change_pos), EXT_FIELD(bs4_box_mode),
     EXT_FIELD(box_padding.left), EXT_FIELD(box_padding.right),
     EXT_FIELD(box_padding.top), EXT_FIELD(box_padding.bottom), EXT_FIELD(box_corner_radius),
@@ -1972,6 +1974,11 @@ static void apply_extension_values(RenderContext *state,
         }
     }
     state->furi_defaults = &patch->furigana;
+    if (patch->has_legacy_furi_pos) {
+        state->furi_offset_x = patch->legacy_furi_pos.x;
+        state->furi_offset_y = patch->legacy_furi_pos.y;
+        state->furi_offset_mode = FURI_OFFSET_LEGACY;
+    }
     state->extension_defaults = patch;
     if (state->event && !state->expression_baseline) {
         for (int i = 0; i < patch->n_slide_expressions; i++) {
@@ -2167,11 +2174,12 @@ int ass_parse_style_extension(ASS_Track *track, int sid, char *text)
         .enabled = state->furi_enabled,
         .scale_x = state->furi_scale_x, .scale_y = state->furi_scale_y,
         .hspacing = state->furi_hspacing, .style = state->furi_style,
-        .offset_x = state->furi_offset_x, .offset_y = state->furi_offset_y,
+        .margin_x = state->furi_margin_x, .margin_y = state->furi_margin_y,
         .auto_placement = state->furi_auto_placement,
-        .position_explicit = state->furi_position_explicit,
         .place_auto = state->furi_place_auto, .change_pos = state->furi_change_pos,
     };
+    patch->has_legacy_furi_pos = state->furi_offset_mode == FURI_OFFSET_LEGACY;
+    patch->legacy_furi_pos = (ASS_DVector) {state->furi_offset_x, state->furi_offset_y};
     patch->layout = (ASS_StyleLayout) {
         .fields = builder.layout_fields, .wrap = state->wrap_style,
         .vertical = state->native_vertical, .profile = state->vertical_profile,
@@ -4888,8 +4896,7 @@ static const StyleExtensionTag style_extension_tags[] = {
     EXT_TAG("vdir", vertical_direction, true, false),
     EXT_TAG("vsp", vertical_spacing, false, true),
     EXT_TAG("vcolsp", vertical_column_spacing, false, true),
-    {"furipos", {EXT_OFFSET(furi_offset_x), EXT_OFFSET(furi_offset_y),
-                 EXT_OFFSET(furi_position_explicit)}, false, true},
+    {"furim", {EXT_OFFSET(furi_margin_x), EXT_OFFSET(furi_margin_y), SIZE_MAX}, false, true},
     {"furis", {EXT_OFFSET(furi_scale_x), EXT_OFFSET(furi_scale_y), SIZE_MAX}, false, false},
     EXT_TAG("furisx", furi_scale_x, false, false),
     EXT_TAG("furisy", furi_scale_y, false, false),
@@ -5064,6 +5071,9 @@ static int box_padding_axis(char *p, char *end)
 static bool style_extension_name_allowed(char *p, char *end)
 {
     StylePaintTag paint;
+    // Read old metadata through the compatibility path only.
+    if (tag_name_matches(p, end, "furipos"))
+        return true;
     if (box_padding_axis(p, end) >= 0 || style_paint_tag(p, end, &paint) || find_style_extension_tag(p, end))
         return true;
     int layer;
@@ -5180,7 +5190,13 @@ static bool prepare_style_extension_tag(RenderContext *state, char *p,
             select_extension_field(state, sides[i], 0);
         return true;
     }
-    const StyleExtensionTag *spec = find_style_extension_tag(p, name_end);
+    const StyleExtensionTag legacy_furipos = {
+        "furipos", {offsetof(RenderContext, furi_offset_x),
+                     offsetof(RenderContext, furi_offset_y), SIZE_MAX}, false, true,
+    };
+    bool legacy_position = tag_name_matches(p, name_end, "furipos");
+    const StyleExtensionTag *spec = legacy_position ? &legacy_furipos :
+        find_style_extension_tag(p, name_end);
     int layer = -1;
     struct arg inline_arg = {NULL, NULL};
     NumberedBorderTag border = BORDER_TAG_NONE;
@@ -5209,7 +5225,7 @@ static bool prepare_style_extension_tag(RenderContext *state, char *p,
             return false;
         if (spec && (!strcmp(spec->name, "fshp") || !strcmp(spec->name, "ortho")) && count > 1)
             return false;
-        if (spec && !strcmp(spec->name, "furipos") && count && count != 2)
+        if (spec && (legacy_position || !strcmp(spec->name, "furim")) && count && count != 2)
             return false;
         for (int i = 0; i < count; i++) {
             struct arg value = has_inline ? inline_arg : args[i];
@@ -5245,6 +5261,8 @@ static bool prepare_style_extension_tag(RenderContext *state, char *p,
         }
     }
     if (spec) {
+        if (legacy_position)
+            return true;
         for (int i = 0; i < 3; i++)
             if (spec->fields[i] != SIZE_MAX)
                 select_extension_field(state, spec->fields[i], 0);
@@ -6066,11 +6084,27 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             } else {
                 state->furi_change_pos = furigana_defaults(state)->change_pos;
             }
+        } else if (tag_name_matches(p, name_end, "furim")) {
+            double x = furigana_defaults(state)->margin_x;
+            double y = furigana_defaults(state)->margin_y;
+            if (pwr > 0 && balanced_args && !empty_args &&
+                    (!nargs || (nargs == 2 &&
+                     numeric_arg_strict(state, args[0], state->furi_margin_x, NUM_SIGNED, &x) &&
+                     numeric_arg_strict(state, args[1], state->furi_margin_y, NUM_SIGNED, &y)))) {
+                state->furi_margin_x = calc_anim(x, state->furi_margin_x, pwr);
+                state->furi_margin_y = calc_anim(y, state->furi_margin_y, pwr);
+                if (state->furi_offset_mode == FURI_OFFSET_LEGACY)
+                    state->furi_offset_mode = FURI_OFFSET_MARGIN;
+            }
         } else if (complex_tag("furipos")) {
+            if (!(pwr > 0))
+                continue;
             if (!nargs) {
-                state->furi_offset_x = furigana_defaults(state)->offset_x;
-                state->furi_offset_y = furigana_defaults(state)->offset_y;
-                state->furi_position_explicit = furigana_defaults(state)->position_explicit;
+                const struct ass_style_extension *patch = state->extension_defaults;
+                bool legacy = patch && patch->has_legacy_furi_pos;
+                state->furi_offset_x = legacy ? patch->legacy_furi_pos.x : 0;
+                state->furi_offset_y = legacy ? patch->legacy_furi_pos.y : 0;
+                state->furi_offset_mode = legacy ? FURI_OFFSET_LEGACY : FURI_OFFSET_MARGIN;
             } else if (nargs == 2) {
                 state->furi_offset_x =
                     state->furi_offset_x * (1 - pwr) +
@@ -6078,7 +6112,8 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                 state->furi_offset_y =
                     state->furi_offset_y * (1 - pwr) +
                     numeric_argtod(state, args[1], state->furi_offset_y, NUM_SIGNED) * pwr;
-                state->furi_position_explicit = true;
+                state->furi_offset_mode = state->style_extension_parse ?
+                    FURI_OFFSET_LEGACY : FURI_OFFSET_MANUAL;
             }
         } else if (tag("furifsp")) {
             double val = nargs ? numeric_argtod(state, *args, state->furi_hspacing, NUM_SIGNED) :

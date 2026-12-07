@@ -3804,10 +3804,11 @@ void ass_init_style_extension_state(RenderContext *state, const ASS_Style *style
     state->furi_scale_y = ass_native_furigana_style.scale_y;
     state->furi_hspacing = ass_native_furigana_style.hspacing;
     state->furi_style = ass_native_furigana_style.style;
-    state->furi_offset_x = ass_native_furigana_style.offset_x;
-    state->furi_offset_y = ass_native_furigana_style.offset_y;
+    state->furi_offset_x = state->furi_offset_y = 0;
+    state->furi_margin_x = ass_native_furigana_style.margin_x;
+    state->furi_margin_y = ass_native_furigana_style.margin_y;
     state->furi_auto_placement = ass_native_furigana_style.auto_placement;
-    state->furi_position_explicit = ass_native_furigana_style.position_explicit;
+    state->furi_offset_mode = FURI_OFFSET_MARGIN;
     state->furi_place_auto = ass_native_furigana_style.place_auto;
     state->furi_change_pos = ass_native_furigana_style.change_pos;
 }
@@ -6558,13 +6559,23 @@ static bool append_furi_group(RenderContext *state, const FuriCandidate *candida
     group->scale_x = state->furi_scale_x;
     group->scale_y = state->furi_scale_y;
     group->hspacing = state->furi_hspacing;
-    group->offset_x = state->furi_offset_x * state->object_scale;
-    group->offset_y = state->furi_offset_y * state->object_scale;
+    group->offset_mode = state->furi_offset_mode;
+    if (group->offset_mode == FURI_OFFSET_LEGACY) {
+        group->offset_x = state->furi_offset_x * state->object_scale;
+        group->offset_y = state->furi_offset_y * state->object_scale;
+    } else {
+        bool margin = group->offset_mode == FURI_OFFSET_MARGIN;
+        bool swap = margin && state->native_vertical;
+        double scale = state->object_scale * state->soft_scale;
+        group->offset_x = (margin ? state->furi_margin_x : state->furi_offset_x) *
+            (swap ? state->scale_y : state->scale_x) * scale;
+        group->offset_y = (margin ? state->furi_margin_y : state->furi_offset_y) *
+            (swap ? state->scale_x : state->scale_y) * scale;
+    }
     // Match the base glyph's screen-scaled \fs before hinting normalization.
     group->auto_gap = fabs(state->font_size * state->screen_scale_y) *
         state->object_scale * FURI_AUTO_GAP_FACTOR;
     group->auto_placement = state->furi_auto_placement;
-    group->position_explicit = state->furi_position_explicit;
 
     if (!append_furi_base(state, candidate->base_start, candidate->base_end,
                           group_id))
@@ -7385,7 +7396,7 @@ static void position_vertical_furi_group(RenderContext *state, FuriGroup *group)
             &group->annotation_bounds, &reading_ink, NULL, NULL))
         return;
     ASS_DRect *ann = &group->annotation_bounds;
-    double gap = !group->position_explicit && group->auto_placement ?
+    double gap = group->offset_mode == FURI_OFFSET_MARGIN && group->auto_placement ?
                  group->auto_gap : 0.0;
     double minimum = FFMAX(1.0 / 64, FFMAX(group->auto_gap * 0.5,
                        (ann->x_max - ann->x_min) * FURI_AUTO_GAP_FACTOR));
@@ -7395,13 +7406,13 @@ static void position_vertical_furi_group(RenderContext *state, FuriGroup *group)
         group->base_bounds.x_max + gap - ann->x_min;
     double dy = (base_ink.y_min + base_ink.y_max -
                  reading_ink.y_min - reading_ink.y_max) * 0.5;
-    /* furipos keeps screen axes and its upward-positive Y convention.
-     * Constrain X to its declared side, as horizontal ruby constrains Y. */
-    dx += x2scr_offset(state, group->offset_x);
-    dx = group->opposite_side ?
-        FFMIN(dx, group->base_bounds.x_min - minimum - ann->x_max) :
-        FFMAX(dx, group->base_bounds.x_max + minimum - ann->x_min);
-    dy -= y2scr_offset(state, group->offset_y);
+    if (group->offset_mode == FURI_OFFSET_LEGACY) {
+        dx += x2scr_offset(state, group->offset_x);
+        dx = group->opposite_side ?
+            FFMIN(dx, group->base_bounds.x_min - minimum - ann->x_max) :
+            FFMAX(dx, group->base_bounds.x_max + minimum - ann->x_min);
+        dy -= y2scr_offset(state, group->offset_y);
+    }
     shift_furi_group(group, double_to_d6(dx), double_to_d6(dy));
     group->geometry_valid = true;
     for (int i = 0; i < group->length; i++)
@@ -7446,12 +7457,11 @@ static void position_furi_group(RenderContext *state, FuriGroup *group)
     ASS_DRect *ann = &group->annotation_bounds;
     double minimum = FFMAX(1.0 / 64, FFMAX(group->auto_gap * 0.5,
         (ann->y_max - ann->y_min) * FURI_AUTO_GAP_FACTOR));
-    double gap = !group->position_explicit && group->auto_placement ?
+    double gap = group->offset_mode == FURI_OFFSET_MARGIN && group->auto_placement ?
                  group->auto_gap : 0.0;
-    double offset = y2scr_offset(state, group->offset_y);
-    // furipos remains an upward-positive offset from the upper attachment.
-    // A sufficiently negative offset selects the lower side; smaller negative
-    // offsets keep their legacy direction, with visual clearance enforced.
+    double offset = group->offset_mode == FURI_OFFSET_LEGACY ?
+        y2scr_offset(state, group->offset_y) : 0;
+    // Legacy style positions participated in the attachment-side decision.
     double dy = base_top - ann->y_max - gap - offset;
     bool below = (ann->y_min + ann->y_max) / 2 + dy >
                  (group->base_bounds.y_min + group->base_bounds.y_max) / 2;
@@ -7476,8 +7486,9 @@ static void position_furi_group(RenderContext *state, FuriGroup *group)
     dy = below ? FFMAX(dy, group->base_bounds.y_max + minimum - ann->y_min) :
                  FFMIN(dy, group->base_bounds.y_min - minimum - ann->y_max);
     double dx = (base_ink.x_min + base_ink.x_max -
-                 reading_ink.x_min - reading_ink.x_max) / 2 +
-                x2scr_offset(state, group->offset_x);
+                 reading_ink.x_min - reading_ink.x_max) / 2;
+    if (group->offset_mode == FURI_OFFSET_LEGACY)
+        dx += x2scr_offset(state, group->offset_x);
     shift_furi_group(group, double_to_d6(dx), double_to_d6(dy));
     group->below = below;
     group->placement_gap = FFMAX(0.0, below ? ann->y_min - base_bottom :
@@ -7586,7 +7597,7 @@ static void separate_vertical_furi_readings(RenderContext *state)
 static bool furi_common_baseline(RenderContext *state, FuriGroup *group,
                                  double *baseline)
 {
-    if (!group->geometry_valid || group->position_explicit)
+    if (!group->geometry_valid || group->offset_mode != FURI_OFFSET_MARGIN)
         return false;
     for (int j = 0; j < group->base_len; j++)
         if (state->text_info.glyphs[group->base_start + j].frs != 0.0)
@@ -7633,7 +7644,50 @@ static void align_furi_group_baselines(RenderContext *state)
         }
 }
 
-static void position_furi_groups(RenderContext *state)
+/* Positions are rebuilt from the base and reading bounds on every layout
+ * pass. Apply the author displacement after automatic side-band alignment. */
+static bool displace_furi_groups(RenderContext *state)
+{
+    TextInfo *text = &state->text_info;
+    bool displaced = false;
+    for (int i = 0; i < text->n_furi_groups; i++) {
+        FuriGroup *group = &text->furi_groups[i];
+        if (!group->geometry_valid || group->offset_mode == FURI_OFFSET_LEGACY ||
+                (!group->offset_x && !group->offset_y))
+            continue;
+
+        double dx, dy;
+        if (group->offset_mode == FURI_OFFSET_MANUAL) {
+            dx = x2scr_offset(state, group->offset_x);
+            dy = -y2scr_offset(state, group->offset_y);
+            /* Keep the opposite reading attached on the other side when
+             * the manual position moves its horizontal partner across. */
+            if (!state->native_vertical && !group->owns_base &&
+                    group->below == text->furi_groups[group->base_group].below)
+                dy = -dy;
+        } else if (state->native_vertical) {
+            dx = x2scr_offset(state, group->below ? -group->offset_y : group->offset_y);
+            dy = y2scr_offset(state, group->offset_x);
+        } else {
+            dx = x2scr_offset(state, group->offset_x);
+            dy = y2scr_offset(state, group->below ? group->offset_y : -group->offset_y);
+        }
+
+        if (!(fabs(dx) <= OUTLINE_MAX / 64.0 && fabs(dy) <= OUTLINE_MAX / 64.0))
+            continue;
+        int32_t x = double_to_d6(dx), y = double_to_d6(dy);
+        if (!x && !y)
+            continue;
+        shift_furi_group(group, x, y);
+        displaced = true;
+        if (group->offset_mode == FURI_OFFSET_MANUAL && !state->native_vertical)
+            group->below = group->annotation_bounds.y_min + group->annotation_bounds.y_max >
+                           group->base_bounds.y_min + group->base_bounds.y_max;
+    }
+    return displaced;
+}
+
+static bool position_furi_groups(RenderContext *state)
 {
     TextInfo *text = &state->text_info;
     for (int i = 0; i < text->n_furi_groups; i++)
@@ -7642,6 +7696,7 @@ static void position_furi_groups(RenderContext *state)
         align_furi_group_baselines(state);
     else
         separate_vertical_furi_readings(state);
+    return displace_furi_groups(state);
 }
 
 static bool add_furi_spacing_before_group(RenderContext *state,
@@ -7694,6 +7749,7 @@ static bool resolve_furi_group_collisions(RenderContext *state)
         memset(spacing, 0, count * sizeof(*spacing));
         for (int i = 0; i < count; i++)
             position_furi_group(state, &text->furi_groups[i]);
+        displace_furi_groups(state);
         int n = collect_furi_placements(text, p);
         bool resolved = false;
         for (int i = 1; i < n; i++) {
@@ -13039,8 +13095,7 @@ static bool render_event(RenderContext *state, ASS_Event *event,
         else
             compute_string_bbox(text_info, &bbox);
     }
-    if (text_info->n_furi_groups)
-        position_furi_groups(state);
+    bool displaced_furi = text_info->n_furi_groups && position_furi_groups(state);
 
     ASS_DRect render_bbox = bbox;
     add_furi_to_bbox(text_info, &render_bbox);
@@ -13344,7 +13399,7 @@ static bool render_event(RenderContext *state, ASS_Event *event,
     memset(event_images, 0, sizeof(*event_images));
     // VSFilter does *not* shift lines with a border > margin to be within the
     // frame, so negative values for top and left may occur
-    if (curved_text || reserve_furi) {
+    if (curved_text || reserve_furi || displaced_furi) {
         event_images->top = device_y + render_bbox.y_min - text_info->border_top;
         event_images->height =
             render_bbox.y_max - render_bbox.y_min +
@@ -13354,10 +13409,11 @@ static bool render_event(RenderContext *state, ASS_Event *event,
         event_images->height =
             text_info->height + text_info->border_bottom + text_info->border_top;
     }
+    const ASS_DRect *collision_bbox = displaced_furi ? &render_bbox : placement_bbox;
     event_images->left =
-        (device_x + placement_bbox->x_min) * render_priv->par_scale_x - text_info->border_x + 0.5;
+        (device_x + collision_bbox->x_min) * render_priv->par_scale_x - text_info->border_x + 0.5;
     event_images->width =
-        (placement_bbox->x_max - placement_bbox->x_min) * render_priv->par_scale_x
+        (collision_bbox->x_max - collision_bbox->x_min) * render_priv->par_scale_x
         + 2 * text_info->border_x + 0.5;
     event_images->detect_collisions = state->detect_collisions;
     event_images->shift_direction = (valign == VALIGN_SUB) ? -1 : 1;
