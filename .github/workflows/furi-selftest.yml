@@ -33,7 +33,7 @@ jobs:
           path: build/meson-logs/testlog.txt
 
   style-performance:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.ref_name == 'codex/furigana-margins' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       PERF_BASELINE_SHA: ${{ github.ref_name == 'codex/furigana-margins' && 'd1153554ae4184726fdcc82c752ef4606800ffe4' || '4710449b1ab248ab0efd6ef32f45f543c450ebec' }}
