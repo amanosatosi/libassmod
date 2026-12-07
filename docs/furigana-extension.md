@@ -144,10 +144,16 @@ independently.
 | Vertical right (normal) | Down | Right |
 | Vertical left (reverse) | Down | Left |
 
-`\furim(0,0)` is the default and produces automatic placement.
-`\furim()` restores the current style's margins. Signed and fractional values,
-numeric expressions, relative operands such as `~-2`, and animated `\t`
-values work. Each group captures the applicable overrides when it is parsed.
+The implicit margin is zero. An explicit `\furim(0,0)` selects automatic
+placement even when `\furipos` is present. `\furim()` restores the current
+style's margins and whether the style declares them. Signed and fractional
+values, numeric expressions, relative operands such as `~-2`, and animated
+`\t` values work. Each group captures the applicable overrides when it is parsed.
+
+Neighboring readings on the same attachment side retain clearance along the
+reading axis even when their perpendicular margins put them at different
+heights or distances. Horizontal layout can increase the spacing between the
+base characters to preserve reading order and readability.
 
 Both margin components use PlayRes coordinate units and the base text's scale
 on the corresponding physical axis, including `\fscx`, `\fscy` and `\scale`.
@@ -160,9 +166,11 @@ and positive Y moves up. It applies after attachment with the additional
 `\furiap` gap suppressed, and supports overlap. Its axes scale with the base
 text's `\fscx`, `\fscy` and `\scale`. A paired horizontal reading follows the
 opposite side when a manual displacement takes the normal reading across the
-base. An active `\furipos` takes precedence over `\furim` in either order.
-Clear it with `\furipos()` to use the active margins or the saved position of a
-legacy style. `\r` restores the target style's defaults.
+base. An explicit `\furim`, including an inherited style margin, takes
+precedence over `\furipos` in either order. The implicit zero margin permits
+manual positioning. `\furim()` can reveal a manual offset when the style
+leaves margins implicit. `\furipos()` restores the position fallback and
+`\r` restores the target style's defaults.
 
 `\furiplaceauto0` is the default. `\furiplaceauto1` selects outward ordinary
 furigana **only when the event has exactly two laid-out text lines**, including

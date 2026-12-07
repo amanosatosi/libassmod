@@ -206,11 +206,28 @@ static void margin_geometry(ASS_Library *lib, ASS_Renderer *r, bool rgba)
          "{" ANCHOR "}<漢字漢字|か>", rgba, true, "empty margins restore style defaults");
     pair(lib, r, "{" ANCHOR "\\furim(8,-2.5)\\r}<漢字漢字|か>",
          "{" ANCHOR "}<漢字漢字|か>", rgba, true, "style reset clears inline margin");
-    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\furim(70,40)}<漢字漢字|か>",
-         "{" ANCHOR "\\furim(70,40)\\furipos(6,-8)}<漢字漢字|か>",
-         rgba, true, "manual position overrides margins in either tag order");
+    const char *margin = "{" ANCHOR "\\furim(9,14)}<漢字漢字|か>";
+    const char *manual = "{" ANCHOR "\\furipos(6,-8)}<漢字漢字|か>";
+    const char *native = "{" ANCHOR "}<漢字漢字|か>";
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\furim(9,14)}<漢字漢字|か>",
+         margin, rgba, true, "margin wins after a manual position");
+    pair(lib, r, "{" ANCHOR "\\furim(9,14)\\furipos(6,-8)}<漢字漢字|か>",
+         margin, rgba, true, "margin wins before a manual position");
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\furim(0,0)}<漢字漢字|か>",
+         native, rgba, true, "explicit zero margin overrides a manual position");
+    pair(lib, r, manual, native, rgba, false, "implicit zero margin permits a manual position");
+    pair(lib, r, "{" ANCHOR "\\furim(9,14)\\furipos(6,-8)\\furim()}<漢字漢字|か>",
+         manual, rgba, true, "margin reset restores the manual fallback in a native style");
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\t(500,1000,\\furim(16,20))}<漢字漢字|か>",
+         manual, rgba, true, "inactive margin transform leaves manual positioning active");
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\t(0,1000,\\furim(16,20))}<漢字漢字|か>",
+         "{" ANCHOR "\\furim(4,5)}<漢字漢字|か>", rgba, true,
+         "active margin transform overrides manual positioning");
+    pair(lib, r, "{" ANCHOR "\\furipos(6,-8)\\furim(12,16)\\t(0,1000,\\furim())}<漢字漢字|か>",
+         "{" ANCHOR "\\furim(9,12)}<漢字漢字|か>", rgba, true,
+         "animated margin reset keeps precedence while interpolating");
     pair(lib, r, "{" VERT "\\furim(7,-8)\\furipos(60,20)\\furipos()}<漢字漢字|か>",
-         "{" VERT "\\furim(7,-8)}<漢字漢字|か>", rgba, true, "manual reset reveals current margin");
+         "{" VERT "\\furim(7,-8)}<漢字漢字|か>", rgba, true, "manual reset leaves current margin active");
     pair(lib, r, "{" ANCHOR "\\scale150\\t(0,1000,\\fscx200\\fscy200\\furim(16,20))}<漢字漢字|か>",
          "{" ANCHOR "\\scale150\\fscx125\\fscy125\\furim(4,5)}<漢字漢字|か>",
          rgba, true, "animated margins and axis scales use the same timestamp");

@@ -725,6 +725,12 @@ int main(int argc, char **argv)
         {"new margin replaces old metadata positioning",
          META("Default", "\\furipos(30,40)") META("Default", "\\furim(0,0)"),
          "Default", "", RUBY, "", RUBY},
+        {"inherited zero margin has priority over both forms of position",
+         META("Default", "\\furim(0,0)") META("Default", "\\furipos(30,40)"),
+         "Default", "", "{\\furipos(20,10)\\furim()}" RUBY, "", RUBY},
+        {"inherited nonzero margin has priority over inline position",
+         META("Default", "\\furim(8,12)"),
+         "Default", "", "{\\furipos(20,10)}" RUBY, "", "{\\furim(8,12)}" RUBY},
         {"furigana disabled", META("Default", "\\furi0"), "Default", "", RUBY, "", "{\\furi0}" RUBY},
         {"flat border and blur", META("Default", "\\1bsx4\\1bsy3\\1bc&HFF0000&\\1ba&H40&"
          "\\2bs2\\2bblur1\\2bbe1\\2bc&H00FF00&\\2ba&H80&"), "Default", "", RUBY, "",

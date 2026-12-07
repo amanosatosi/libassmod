@@ -115,9 +115,9 @@ the distance component follows physical X scale.
 
 Inline `\furipos(x,y)` uses physical axes with right-positive X and
 upward-positive Y. It applies manual displacement after attachment, including
-when it brings the reading across the base. `\furiap` controls the automatic
-gap. These controls are captured independently for each group and reset by
-`\r`.
+when it brings the reading across the base. An explicit `\furim` takes
+precedence. `\furiap` controls the automatic gap. These controls are captured
+independently for each group and reset by `\r`.
 
 | Mode | Native vertical behavior |
 | --- | --- |

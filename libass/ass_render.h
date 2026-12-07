@@ -609,7 +609,7 @@ typedef struct {
     double scale_x, scale_y, hspacing;
     int style;
     double margin_x, margin_y;
-    bool auto_placement, place_auto;
+    bool margin_set, auto_placement, place_auto;
     FuriPositionMode change_pos;
 } ASS_FuriganaStyle;
 
@@ -924,6 +924,7 @@ struct render_context {
     double furi_offset_x;
     double furi_offset_y;
     double furi_margin_x, furi_margin_y;
+    bool furi_margin_set;
     bool furi_auto_placement;
     FuriOffsetMode furi_offset_mode;
     bool furi_place_auto;

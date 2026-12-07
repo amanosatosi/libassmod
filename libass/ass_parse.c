@@ -1974,6 +1974,7 @@ static void apply_extension_values(RenderContext *state,
         }
     }
     state->furi_defaults = &patch->furigana;
+    state->furi_margin_set = patch->furigana.margin_set;
     if (patch->has_legacy_furi_pos) {
         state->furi_offset_x = patch->legacy_furi_pos.x;
         state->furi_offset_y = patch->legacy_furi_pos.y;
@@ -2175,11 +2176,14 @@ int ass_parse_style_extension(ASS_Track *track, int sid, char *text)
         .scale_x = state->furi_scale_x, .scale_y = state->furi_scale_y,
         .hspacing = state->furi_hspacing, .style = state->furi_style,
         .margin_x = state->furi_margin_x, .margin_y = state->furi_margin_y,
+        .margin_set = state->furi_margin_set,
         .auto_placement = state->furi_auto_placement,
         .place_auto = state->furi_place_auto, .change_pos = state->furi_change_pos,
     };
-    patch->has_legacy_furi_pos = state->furi_offset_mode == FURI_OFFSET_LEGACY;
-    patch->legacy_furi_pos = (ASS_DVector) {state->furi_offset_x, state->furi_offset_y};
+    patch->has_legacy_furi_pos = !state->furi_margin_set &&
+        state->furi_offset_mode == FURI_OFFSET_LEGACY;
+    if (patch->has_legacy_furi_pos)
+        patch->legacy_furi_pos = (ASS_DVector) {state->furi_offset_x, state->furi_offset_y};
     patch->layout = (ASS_StyleLayout) {
         .fields = builder.layout_fields, .wrap = state->wrap_style,
         .vertical = state->native_vertical, .profile = state->vertical_profile,
@@ -6087,16 +6091,17 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                 state->furi_change_pos = furigana_defaults(state)->change_pos;
             }
         } else if (tag_name_matches(p, name_end, "furim")) {
-            double x = furigana_defaults(state)->margin_x;
-            double y = furigana_defaults(state)->margin_y;
+            const ASS_FuriganaStyle *defaults = furigana_defaults(state);
+            double x = defaults->margin_x;
+            double y = defaults->margin_y;
             if (pwr > 0 && balanced_args && empty_args <= !nargs &&
                     (!nargs || (nargs == 2 &&
                      numeric_arg_strict(state, args[0], state->furi_margin_x, NUM_SIGNED, &x) &&
                      numeric_arg_strict(state, args[1], state->furi_margin_y, NUM_SIGNED, &y)))) {
                 state->furi_margin_x = calc_anim(x, state->furi_margin_x, pwr);
                 state->furi_margin_y = calc_anim(y, state->furi_margin_y, pwr);
-                if (state->furi_offset_mode == FURI_OFFSET_LEGACY)
-                    state->furi_offset_mode = FURI_OFFSET_MARGIN;
+                if (nargs || pwr >= 1)
+                    state->furi_margin_set = nargs || defaults->margin_set;
             }
         } else if (complex_tag("furipos")) {
             if (!(pwr > 0))

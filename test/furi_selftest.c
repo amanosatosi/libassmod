@@ -1496,6 +1496,11 @@ static int test_ruby_geometry(void)
         "{\\pos(192,108)\\bord0\\shad0}<W|M><W|M>", 1, 2);
     fail |= expect_ruby_gap(
         "{\\pos(192,108)\\bord0\\shad0}<W|MMMM><W|MMMM><W|MMMM>", 1, 3);
+    const char *stepped_ruby =
+        "{\\pos(192,140)\\bord0\\shad0}<W|MMMM>{\\furim(0,42)}<W|MMMM>";
+    fail |= expect_ruby_gap(stepped_ruby, 1, 2);
+    fail |= expect_same_base_span(stepped_ruby,
+        "{\\pos(192,140)\\bord0\\shad0}<W|MMMM><W|MMMM>");
     fail |= expect_same(
         "{\\pos(192,108)\\bord0\\shad0}<W|MMMM><W|MMMM>",
         "{\\pos(192,108)\\bord0\\shad0\\furichangepos0}<W|MMMM><W|MMMM>");

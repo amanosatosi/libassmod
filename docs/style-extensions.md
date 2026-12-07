@@ -61,12 +61,14 @@ Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\furim(2.5,-1)}
 ```
 
 The renderer still reads older style-level `\furipos` comments using their
-original physical offsets and clearance rules. The last valid positioning
-declaration supplies the effective style default when a style contains both
-forms. Editor controls and newly generated comments should use `\furim`.
-Old physical values require author review before migration to attachment
-margins. Inline `\furipos` remains available as a physical positioning
-override. See [furigana positioning](furigana-extension.md#tags).
+original physical offsets and clearance rules. An explicit style `\furim`
+has priority over both older style positions and inline `\furipos`,
+including when the margin is explicitly set to `(0,0)`. Leave `\furim` absent
+when a style should allow inline manual positioning by default.
+
+Use `\furim` for editor margin controls and newly generated settings. Old
+physical values require author review before migration to attachment margins.
+See [furigana positioning](furigana-extension.md#tags).
 
 All admitted tags use the existing Mangetsu override parser and rendering
 semantics. `\boxp10` sets all four sides; `\boxpx10\boxpy20` sets the two axes

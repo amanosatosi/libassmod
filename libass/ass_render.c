@@ -3808,6 +3808,7 @@ void ass_init_style_extension_state(RenderContext *state, const ASS_Style *style
     state->furi_offset_x = state->furi_offset_y = 0;
     state->furi_margin_x = ass_native_furigana_style.margin_x;
     state->furi_margin_y = ass_native_furigana_style.margin_y;
+    state->furi_margin_set = false;
     state->furi_auto_placement = ass_native_furigana_style.auto_placement;
     state->furi_offset_mode = FURI_OFFSET_MARGIN;
     state->furi_place_auto = ass_native_furigana_style.place_auto;
@@ -6560,7 +6561,7 @@ static bool append_furi_group(RenderContext *state, const FuriCandidate *candida
     group->scale_x = state->furi_scale_x;
     group->scale_y = state->furi_scale_y;
     group->hspacing = state->furi_hspacing;
-    group->offset_mode = state->furi_offset_mode;
+    group->offset_mode = state->furi_margin_set ? FURI_OFFSET_MARGIN : state->furi_offset_mode;
     if (group->offset_mode == FURI_OFFSET_LEGACY) {
         group->offset_x = state->furi_offset_x * state->object_scale;
         group->offset_y = state->furi_offset_y * state->object_scale;
@@ -7735,8 +7736,8 @@ static bool furi_has_strict_spacing(TextInfo *text)
     return false;
 }
 
-/* Horizontal accommodation is independent of vertical reservation. Both
- * annotation sides share the existing base-spacing path in either mode. */
+/* Preserve reading-axis clearance for neighbors on each attachment side,
+ * including readings separated by different perpendicular margins. */
 static bool resolve_furi_group_collisions(RenderContext *state)
 {
     TextInfo *text = &state->text_info;
