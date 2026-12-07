@@ -2,7 +2,6 @@
 from pathlib import Path
 import hashlib
 import json
-import os
 import statistics
 import subprocess
 import sys
@@ -179,7 +178,7 @@ if __name__ == '__main__':
                 if mode == 'profile':
                     results = [profile(name, h, b) for b in bins]
                     for i, r in enumerate(results):
-                        print('PROFILE', h, name, i, *r['stats'],
+                        print('PROFILE', h, name, i, *r['stats'], r['rss'],
                               *[f'{v[0]}/{v[1]//1000}' for k, v in r.items()
                                 if k not in ('stats', 'rss')], flush=True)
                 else:

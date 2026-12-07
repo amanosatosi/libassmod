@@ -7,6 +7,7 @@ on:
       - '.github/workflows/contour.yml'
       - '.github/scripts/contour-*.py'
       - 'test/contour_bench.c'
+      - 'test/contour_fields.c'
       - 'libass/ass_bitmap.*'
       - 'libass/ass_render.*'
       - 'libass/gradient.c'
@@ -30,9 +31,11 @@ jobs:
           { git rev-parse HEAD; git -C baseline rev-parse HEAD; uname -a; cat /etc/os-release; lscpu; cc --version; meson --version; sha256sum compare/test/font1.ttf; } | tee results/environment.txt
       - name: Build separate instrumented copies
         run: |
-          for side in baseline; do
+          mkdir candidate
+          git archive HEAD | tar -x -C candidate
+          for side in baseline candidate; do
             mkdir "$side-prof"
-            git -C "$side" archive HEAD | tar -x -C "$side-prof"
+            cp -R "$side/." "$side-prof/"
             python3 .github/scripts/contour-profile.py "$side-prof" "$side-probes.c"
             CFLAGS=-D_GNU_SOURCE meson setup "$side-p" "$side-prof" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
             meson compile -C "$side-p"
@@ -41,7 +44,26 @@ jobs:
               -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$side-p/bench"
           done
       - name: Profile stage costs and cache use
-        run: python3 .github/scripts/contour-bench.py profile baseline-p/bench
+        run: python3 .github/scripts/contour-bench.py profile baseline-p/bench candidate-p/bench
+      - name: Build matching uninstrumented releases
+        run: |
+          for side in baseline candidate; do
+            meson setup "$side-r" "$side" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
+            meson compile -C "$side-r"
+            cc -O2 -I"$side/libass" test/contour_bench.c "$side-r/libass/libass.a" \
+              $(pkg-config --libs freetype2 fribidi harfbuzz fontconfig) -lm -o "$side-r/bench"
+            flags=
+            if [ "$side" = candidate ]; then flags=-DTEST_BOUNDARY_CACHE; fi
+            cc -O2 $flags -I"$side-r" -I"$side/libass" test/contour_fields.c "$side-r/libass/libass.a" \
+              $(pkg-config --cflags --libs freetype2 fribidi harfbuzz fontconfig) -lm -o "$side-r/fields"
+            "$side-r/fields" > "$side-r/fields.bin"
+          done
+          cmp baseline-r/fields.bin candidate-r/fields.bin
+      - name: Alternate release trials
+        run: python3 .github/scripts/contour-bench.py measure baseline-r/bench candidate-r/bench
+      - name: Compare full RGBA streams with fresh and warm renderers
+        run: python3 .github/scripts/contour-bench.py verify baseline-r/bench candidate-r/bench | tee results/checks.txt
+        shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
         with:
