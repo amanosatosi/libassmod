@@ -10,6 +10,8 @@ on:
       - 'test/contour_fields.c'
       - 'libass/ass_bitmap.*'
       - 'libass/ass_render.*'
+      - 'libass/ass_render_api.c'
+      - 'libass/ass_cache.*'
       - 'libass/gradient.c'
 permissions:
   contents: read
@@ -61,6 +63,8 @@ jobs:
           cmp baseline-r/fields.bin candidate-r/fields.bin
       - name: Alternate release trials
         run: python3 .github/scripts/contour-bench.py measure baseline-r/bench candidate-r/bench
+      - name: Tabulate release and instrumented results
+        run: python3 .github/scripts/contour-report.py
       - name: Compare full RGBA streams with fresh and warm renderers
         run: python3 .github/scripts/contour-bench.py verify baseline-r/bench candidate-r/bench | tee results/checks.txt
         shell: bash

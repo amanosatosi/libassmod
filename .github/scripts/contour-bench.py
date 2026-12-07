@@ -196,6 +196,16 @@ if __name__ == '__main__':
                     continue
                 if mode == 'profile':
                     results = [profile(name, h, b) for b in bins]
+                    candidate = results[1]
+                    if name in ('static', 'colors', 'alpha', 'stops', 'direction',
+                                'integer', 'slide', 'width', 'edit-color'):
+                        assert candidate['stats'][4] == 1, (name, h, candidate)
+                    if name in ('blur', 'box'):
+                        assert candidate['stats'][9] > 0, (name, h, candidate)
+                    if name == 'stress':
+                        assert candidate['stats'][4] == 12 * 16 * 2, (name, h, candidate)
+                    if name.endswith(('-angle', '-solid')) or name == 'ordinary':
+                        assert not candidate['stats'][4], (name, h, candidate)
                     for i, r in enumerate(results):
                         print('PROFILE', h, name, i, *r['stats'], r['rss'],
                               *[f'{v[0]}/{v[1]//1000}' for k, v in r.items()

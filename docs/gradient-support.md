@@ -111,6 +111,9 @@ the 16-megapixel raster limit, the affected paint falls back to its solid value.
 when switching between an angle and a contour direction, or between
 `iso` and `osi`. Same-direction transforms retain stop interpolation.
 
+See [contour rendering and benchmarks](contour-performance.md) for the
+boundary cache, exact distance transform, RGBA fast path and comparison workflow.
+
 ## Sliding gradient transitions
 
 Slide widths can use [numeric expressions](expression-variables.md), such as
