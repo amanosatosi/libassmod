@@ -34,7 +34,7 @@ jobs:
             mkdir "$side-prof"
             git -C "$side" archive HEAD | tar -x -C "$side-prof"
             python3 .github/scripts/contour-profile.py "$side-prof" "$side-probes.c"
-            CFLAGS=-D_GNU_SOURCE meson setup "$side-p" "$side-prof" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled
+            CFLAGS=-D_GNU_SOURCE meson setup "$side-p" "$side-prof" --buildtype=release -Ddefault_library=static -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
             meson compile -C "$side-p"
             cc -O2 -I"$side-prof/libass" test/contour_bench.c "$side-probes.c" "$side-p/libass/libass.a" \
               $(pkg-config --libs freetype2 fribidi harfbuzz fontconfig) -lm \
