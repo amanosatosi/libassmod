@@ -20,12 +20,13 @@ right alignment, the longest line sets the two common edges. If lines
 are individually aligned or column placement moves their edges, the
 common bounds are the outer envelope of the resulting lines.
 
-The renderer adds paint on an edge only when its outermost glyph has that
+The renderer extends a band on an edge only when its outermost glyph has that
 decoration and extension enabled. It uses that glyph's selected font
 metrics, scale, color, alpha and transforms. Internal runs retain their
 own thickness and vertical position. An explicitly undecorated edge or
 one with its extension disabled stays unchanged. Undecorated runs inside a
-line keep their gaps. Empty and trimmed whitespace-only lines receive no
+line keep their gaps. Layout spacing between adjacent enabled glyphs is
+covered by the preceding glyph's band. Empty and trimmed whitespace-only lines receive no
 decoration. The extension applies to horizontal layout.
 
 The extension leaves glyph placement, text advance, line breaks and

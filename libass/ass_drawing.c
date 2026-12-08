@@ -494,22 +494,26 @@ static bool arc_path(DrawingPath *path, const double v[7], ASS_Vector end)
     if (start.x == end.x && start.y == end.y)
         return true;
     double rx = fabs(v[0]) * 64, ry = fabs(v[1]) * 64;
-    if (rx < 1.0 / 65536 || ry < 1.0 / 65536)
+    if (!rx || !ry)
         return emit_path_segment(path, &end, 1);
     double angle = remainder(v[2], 360) * (ASS_PI / 180);
     double cs = cos(angle), sn = sin(angle);
     double dx = (start.x - (double) end.x) / 2;
     double dy = (start.y - (double) end.y) / 2;
-    double x = (cs * dx + sn * dy) / rx;
-    double y = (cs * dy - sn * dx) / ry;
-    double d = hypot(x, y);
-    if (d > 1) {
-        rx *= d;
-        ry *= d;
-        x /= d;
-        y /= d;
-        d = 1;
-    }
+    double axis = FFMAX(rx, ry);
+    double ax = rx / axis, ay = ry / axis;
+    if (!ax || !ay)
+        return true;
+    double lx = (cs * dx + sn * dy) / ax;
+    double ly = (cs * dy - sn * dx) / ay;
+    double required = hypot(lx, ly);
+    if (!(required > 0) || !isfinite(required))
+        return true;
+    double corrected = FFMAX(axis, required);
+    rx = ax * corrected;
+    ry = ay * corrected;
+    double x = lx / corrected, y = ly / corrected;
+    double d = required / corrected;
     double side = v[3] == v[4] ? -1 : 1;
     double factor = side * sqrt(FFMAX(0, 1 - d * d));
     double cx = factor * y / d, cy = -factor * x / d;
@@ -837,6 +841,51 @@ static bool tess_add_outline(TessWorkspace *work, TESStesselator *dst,
     return true;
 }
 
+static bool collinear_join(ASS_Vector a, ASS_Vector b, ASS_Vector c)
+{
+    int64_t dx = b.x - a.x, dy = b.y - a.y;
+    int64_t ex = c.x - b.x, ey = c.y - b.y;
+    return dx * ey == dy * ex && dx * ex + dy * ey >= 0;
+}
+
+/* The sweep can break a straight boundary at intersections. Remove those
+ * extra vertices after quantization so the stroker and rasterizer see the
+ * same edges regardless of how many subtractors covered the boundary. */
+static bool add_boolean_contour(ASS_Outline *out, const TESSreal *points, int count)
+{
+    ASS_Vector *start = out->points + out->n_points;
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        ASS_Vector pt;
+        if (!quantize_path_point(&pt, 64 * points[2 * i], 64 * points[2 * i + 1]))
+            return false;
+        if (n && pt.x == start[n - 1].x && pt.y == start[n - 1].y)
+            continue;
+        while (n >= 2 && collinear_join(start[n - 2], start[n - 1], pt))
+            n--;
+        start[n++] = pt;
+    }
+    int first = 0;
+    while (n - first >= 3) {
+        if (collinear_join(start[n - 2], start[n - 1], start[first]))
+            n--;
+        else if (collinear_join(start[n - 1], start[first], start[first + 1]))
+            first++;
+        else
+            break;
+    }
+    n -= first;
+    if (n < 3)
+        return true;
+    if (first)
+        memmove(start, start + first, n * sizeof(*start));
+    memset(out->segments + out->n_segments, OUTLINE_LINE_SEGMENT, n);
+    out->n_points += n;
+    out->n_segments += n;
+    ass_outline_close_contour(out);
+    return true;
+}
+
 static bool drawing_boolean(TessWorkspace *work, ASS_Outline *out,
                             const ASS_Outline *add, const ASS_Outline *subtract)
 {
@@ -867,13 +916,8 @@ static bool drawing_boolean(TessWorkspace *work, ASS_Outline *out,
     const TESSreal *points = tessGetVertices(result);
     for (int i = 0; i < tessGetElementCount(result); i++) {
         int first = contours[2 * i], count = contours[2 * i + 1];
-        for (int j = first; j < first + count; j++) {
-            ASS_Vector pt;
-            if (!quantize_path_point(&pt, 64 * points[2 * j], 64 * points[2 * j + 1]) ||
-                    !ass_outline_add_point(out, pt, OUTLINE_LINE_SEGMENT))
-                return false;
-        }
-        ass_outline_close_contour(out);
+        if (!add_boolean_contour(out, points + 2 * first, count))
+            return false;
     }
     return true;
 }
@@ -941,7 +985,7 @@ static bool path_is_single_contour(const ASS_Outline *outline)
     return true;
 }
 
-static bool outline_rectangle(const ASS_Outline *outline, ASS_Rect *bounds)
+bool ass_drawing_outline_rectangle(const ASS_Outline *outline, ASS_Rect *bounds)
 {
     if (outline->n_points != 4 || outline->n_segments != 4 ||
             !path_is_single_contour(outline))
@@ -987,8 +1031,8 @@ bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
         take_path_outline(outline, sub);
     } else if (mode != DRAWING_KNOCKOUT && (!sub->n_segments || !add->n_segments)) {
         take_path_outline(outline, add);
-    } else if (mode == DRAWING_MODERN && outline_rectangle(add, &outer) &&
-            outline_rectangle(sub, &inner) &&
+    } else if (mode == DRAWING_MODERN && ass_drawing_outline_rectangle(add, &outer) &&
+            ass_drawing_outline_rectangle(sub, &inner) &&
             outer.x_min < inner.x_min && outer.y_min < inner.y_min &&
             outer.x_max > inner.x_max && outer.y_max > inner.y_max) {
         // An entirely enclosed rectangle has no intersections to resolve.

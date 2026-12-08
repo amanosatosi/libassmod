@@ -193,10 +193,22 @@ static void drawings(Context *ctx, bool rgba)
         difference += abs(ctx->frame[i] - ctx->reference[i]);
     VERIFY(difference < 2000);
     VERIFY(pixel(ctx->frame, 100, 60)[3] == 255);
-    compare(ctx,
-        START "\\clip(m 40 100 q 100 -20 160 100 l 160 140 40 140)}" RECT END,
-        START "\\iclip(m 40 40 l 240 40 240 140 40 140"
-              " m 40 100 l 40 140 160 140 160 100 q 100 -20 40 100)}" RECT END, rgba);
+    const char *clips[][2] = {
+        { START "\\clip(m 40 100 q 100 -20 160 100 l 160 140 40 140)}" RECT END,
+          START "\\clip(m 40 100 b 80 20 120 20 160 100 l 160 140 40 140)}" RECT END },
+        { START "\\iclip(m 40 100 q 100 -20 160 100 l 160 140 40 140)}" RECT END,
+          START "\\iclip(m 40 100 b 80 20 120 20 160 100 l 160 140 40 140)}" RECT END },
+    };
+    for (int i = 0; i < 2; i++) {
+        render(ctx, clips[i][0], rgba, ctx->frame, -1);
+        render(ctx, clips[i][1], rgba, ctx->reference, -1);
+        difference = 0;
+        for (size_t j = 3; j < W * H * 4; j += 4)
+            difference += abs(ctx->frame[j] - ctx->reference[j]);
+        VERIFY(difference < 2000);
+        VERIFY(pixel(ctx->frame, 100, 75)[3] == (i ? 0 : 255));
+        VERIFY(pixel(ctx->frame, 190, 75)[3] == (i ? 255 : 0));
+    }
 
     test_name = "arc degeneracy, radius correction, rotation and sweep";
     compare(ctx, START "}m 0 0 a 0 50 30 1 0 200 0 25 40 0 0 1 200 0"
@@ -234,6 +246,10 @@ static void drawings(Context *ctx, bool rgba)
         " km 192.5 25 kl 225 25 225 125 192.5 125" END, rgba, ctx->frame, -1);
     VERIFY(!pixel(ctx->frame, 243, 95)[3]);
     VERIFY(pixel(ctx->frame, 232, 95)[3] > 0 && pixel(ctx->frame, 232, 95)[3] < 255);
+    render(ctx, START "\\clip(60,40,180,130)}" RECT CUT END, rgba, ctx->frame, -1);
+    VERIFY(!pixel(ctx->frame, 50, 60)[3] && !pixel(ctx->frame, 100, 90)[3]);
+    VERIFY(pixel(ctx->frame, 66, 60)[3] == 255 && pixel(ctx->frame, 176, 55)[3] == 255);
+    VERIFY(!pixel(ctx->frame, 186, 60)[3]);
     compare(ctx, START "}" RECT CUT END, START "}" RECT
         " km 50 25 kl 90 25 90 75 50 75 km 70 25 kl 150 25 150 75 70 75" END, rgba);
     render(ctx, START "\\c&H0000FF&}" RECT HOLE

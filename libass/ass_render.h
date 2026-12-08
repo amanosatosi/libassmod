@@ -429,6 +429,7 @@ typedef struct {
     bool modern_drawing;
     Bitmap *knockout;
     ASS_Vector knockout_pos;
+    ASS_Rect knockout_rect;
     bool box_surface; // BS3 background/box shadow, exempt except character paint
     ASS_BlendMode blend_mode;
 } CombinedBitmapInfo;

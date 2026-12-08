@@ -78,6 +78,8 @@ numbered borders, contour gradients, shadow and blur.
 its fill, borders, shadow and blur. The union of the knockout contours is
 antialiased and applied once to the composited contribution. It produces
 no inner outline and leaves other components, events and video pixels intact.
+An axis-aligned cut on screen pixel boundaries can be applied directly
+while emitting painted regions.
 An earlier colored component can show through a later component's hole or
 knockout. Repeat the contours in several components to subtract from each.
 

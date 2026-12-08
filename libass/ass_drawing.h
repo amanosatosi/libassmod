@@ -54,5 +54,6 @@ typedef enum {
 bool ass_drawing_has_extended_curves(const char *text, size_t length);
 bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
                                 const char *text, ASS_DrawingMode mode);
+bool ass_drawing_outline_rectangle(const ASS_Outline *outline, ASS_Rect *bounds);
 
 #endif /* LIBASS_DRAWING_H */

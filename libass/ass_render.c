@@ -1579,10 +1579,18 @@ static ASS_Image **render_glyph_i(RenderContext *state,
             combined->furi_base_karaoke) ? dst_y : dst_x;
 
     // we still need to clip against screen boundaries
-    zx = x2scr_pos_scaled(render_priv, 0);
-    zy = y2scr_pos(render_priv, 0);
-    sx = x2scr_pos_scaled(render_priv, render_priv->track->PlayResX);
-    sy = y2scr_pos(render_priv, render_priv->track->PlayResY);
+    bool local_cut = !state->clip_mode;
+    if (local_cut) {
+        zx = FFMAX(0, state->clip_x0);
+        zy = FFMAX(0, state->clip_y0);
+        sx = FFMIN(render_priv->width, state->clip_x1);
+        sy = FFMIN(render_priv->height, state->clip_y1);
+    } else {
+        zx = x2scr_pos_scaled(render_priv, 0);
+        zy = y2scr_pos(render_priv, 0);
+        sx = x2scr_pos_scaled(render_priv, render_priv->track->PlayResX);
+        sy = y2scr_pos(render_priv, render_priv->track->PlayResY);
+    }
 
     x0 = 0;
     y0 = 0;
@@ -1596,10 +1604,10 @@ static ASS_Image **render_glyph_i(RenderContext *state,
         rgba_sub_x = combined->draw_sub_x;
         rgba_sub_y = combined->draw_sub_y;
     }
-    cx0 = state->clip_x0 - dst_x;
-    cy0 = state->clip_y0 - dst_y;
-    cx1 = state->clip_x1 - dst_x;
-    cy1 = state->clip_y1 - dst_y;
+    cx0 = (local_cut ? combined->knockout_rect.x_min : state->clip_x0) - dst_x;
+    cy0 = (local_cut ? combined->knockout_rect.y_min : state->clip_y0) - dst_y;
+    cx1 = (local_cut ? combined->knockout_rect.x_max : state->clip_x1) - dst_x;
+    cy1 = (local_cut ? combined->knockout_rect.y_max : state->clip_y1) - dst_y;
 
     // calculate rectangles and discard invalid ones while we're at it.
     i = 0;
@@ -1779,7 +1787,8 @@ render_glyph(RenderContext *state, CombinedBitmapInfo *combined,
              int layer1, int layer2, ASS_ImageRGBA ***rgba_tail)
 {
     // Inverse clipping in use?
-    if (state->clip_mode)
+    if (state->clip_mode ||
+            (combined && combined->knockout_rect.x_max > combined->knockout_rect.x_min))
         return render_glyph_i(state, combined, bm, dst_x, dst_y, color, color2,
                               brk, tail, type, source, layer1, layer2,
                               rgba_tail);
@@ -3309,15 +3318,26 @@ static void knock_out_component(ASS_Renderer *renderer, const CombinedBitmapInfo
             int left = FFMAX(x0, s->x);
             int right = FFMIN(x1, (int64_t) s->x + s->w);
             uint8_t *row = s->pixels + (size_t) (y - s->y) * s->stride;
-            for (int x = left; x < right; x++) {
+            for (int x = left; x < right;) {
                 unsigned cut = coverage[x - mx];
-                if (!cut)
+                if (!cut) {
+                    x++;
                     continue;
-                uint16_t *t = transmittance + (x - x0);
+                }
                 uint8_t *p = row + (size_t) (x - s->x) * channels;
+                if (cut == 255) {
+                    int end = x + 1;
+                    while (end < right && coverage[end - mx] == 255)
+                        end++;
+                    memset(p, 0, (size_t) (end - x) * channels);
+                    x = end;
+                    continue;
+                }
+                uint16_t *t = transmittance + (x - x0);
                 unsigned alpha = channels == 4 ? p[3] : (p[0] * s->opacity + 127) / 255;
                 ass_scale_masked_surface(p, channels, 255 - cut, *t);
                 *t = (*t * (255 - alpha) + 127) / 255;
+                x++;
             }
         }
     }
@@ -4878,6 +4898,9 @@ size_t ass_outline_construct(void *key, void *value, void *priv)
             if (mode == DRAWING_MODERN) {
                 v->drawing_bounds = bbox;
                 v->has_knockout = strchr(text, 'k') != NULL;
+            } else if (mode == DRAWING_KNOCKOUT) {
+                v->drawing_rectangle = ass_drawing_outline_rectangle(&v->outline[0],
+                                                                     &v->drawing_bounds);
             }
             /*
              * Move-only ASS drawings have no contours but still determine
@@ -10452,8 +10475,31 @@ static unsigned glyph_border_depth_mask(const GlyphInfo *info, int flags)
     return mask;
 }
 
-static Bitmap *drawing_knockout_bitmap(RenderContext *state,
-                                       const GlyphInfo *info, ASS_Vector *pos)
+static bool knockout_screen_rectangle(ASS_Rect bounds, double m[3][3], ASS_Rect *screen)
+{
+    if (m[2][0] || m[2][1] || m[0][1] || m[1][0] || !(m[2][2] > 0))
+        return false;
+    double w = 1 / (64 * m[2][2]);
+    double x0 = (m[0][0] * bounds.x_min + m[0][2]) * w;
+    double x1 = (m[0][0] * bounds.x_max + m[0][2]) * w;
+    double y0 = (m[1][1] * bounds.y_min + m[1][2]) * w;
+    double y1 = (m[1][1] * bounds.y_max + m[1][2]) * w;
+    double edges[] = { x0, x1, y0, y1 };
+    for (int i = 0; i < 4; i++)
+        if (!(fabs(edges[i]) <= 1000000 && fabs(edges[i] - round(edges[i])) < 1e-8))
+            return false;
+    ASS_Rect box = {
+        ass_lrint(FFMIN(x0, x1)), ass_lrint(FFMIN(y0, y1)),
+        ass_lrint(FFMAX(x0, x1)), ass_lrint(FFMAX(y0, y1)),
+    };
+    if (box.x_min >= box.x_max || box.y_min >= box.y_max)
+        return false;
+    *screen = box;
+    return true;
+}
+
+static Bitmap *drawing_knockout_bitmap(RenderContext *state, const GlyphInfo *info,
+                                       CombinedBitmapInfo *combined)
 {
     OutlineHashKey key = {
         .type = OUTLINE_DRAWING,
@@ -10472,8 +10518,14 @@ static Bitmap *drawing_knockout_bitmap(RenderContext *state,
         m[i][0] *= info->transform.scale.x;
         m[i][1] *= info->transform.scale.y;
     }
+    /* A pixel-aligned cut needs no coverage buffer. The inverse-rectangle
+     * painter omits its pixels after all silhouette filters, before paint. */
+    if (!state->clip_mode && raster.outline->drawing_rectangle &&
+            knockout_screen_rectangle(raster.outline->drawing_bounds, m,
+                                      &combined->knockout_rect))
+        return NULL;
     raster.perspective = state->perspective_active;
-    if (!quantize_transform(m, pos, NULL, true, &raster))
+    if (!quantize_transform(m, &combined->knockout_pos, NULL, true, &raster))
         return NULL;
     Bitmap *mask = ass_cache_get(renderer->cache.bitmap_cache, &raster, state);
     return mask && mask->buffer ? mask : NULL;
@@ -10579,6 +10631,7 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 current_info->from_drawing = info->drawing_text.str != NULL;
                 current_info->modern_drawing = info->drawing_group != 0;
                 current_info->knockout = NULL;
+                current_info->knockout_rect = (ASS_Rect) {0};
                 current_info->draw_sub_x = 0;
                 current_info->draw_sub_y = 0;
                 for (int j = 0; j < 4; j++)
@@ -10652,7 +10705,7 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                              &offset, !current_info->bitmap_count, flags);
             if (info->drawing_group && info->outline && info->outline->has_knockout)
                 current_info->knockout = drawing_knockout_bitmap(
-                    state, info, &current_info->knockout_pos);
+                    state, info, current_info);
 
             if (info->has_distort_bitmap || info->distorted_outline)
                 current_info->has_distortion = true;

@@ -93,9 +93,18 @@ static ASS_Track *make_track(ASS_Library *lib, const char *tags, const char *dra
         "Style: Default,Deco Primary B,32,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
         "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
         "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n";
+    char edited[4096];
+    if (edit > 0 && drawing[0] == 'm') {
+        char *end;
+        double x = strtod(drawing + 1, &end);
+        int size = snprintf(edited, sizeof(edited), "m %.3f%s", x + edit * 0.125, end);
+        if (size <= 0 || size >= (int) sizeof(edited))
+            exit(2);
+        drawing = edited;
+    }
     int n = snprintf(script, sizeof(script), "%s"
         "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,"
-        "{\\an7\\pos(30,40)%s%s}%s\n", header, tags, edit ? "\\fscx101" : "", drawing);
+        "{\\an7\\pos(30,40)%s%s}%s\n", header, tags, edit % 2 ? "\\fscx101" : "", drawing);
     if (n <= 0 || n >= (int) sizeof(script))
         exit(2);
     ASS_Track *track = ass_read_memory(lib, script, n, NULL);
@@ -155,7 +164,7 @@ int main(int argc, char **argv)
         }
         if (edit) {
             ass_free_track(track);
-            track = make_track(lib, tags, text, i & 1);
+            track = make_track(lib, tags, text, i + 4);
         }
         measure = i >= 0;
         double start = milliseconds();

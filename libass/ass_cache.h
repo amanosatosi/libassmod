@@ -45,6 +45,7 @@ typedef struct {
     ASS_Rect cbox;  // bounding box of all control points
     ASS_Rect drawing_bounds;
     bool has_knockout;
+    bool drawing_rectangle;
     ASS_DVector clip_center;    // lazy geometric bounds center, in drawing d6
     bool clip_center_valid;
     int advance;    // 26.6, advance distance to the next outline in line
