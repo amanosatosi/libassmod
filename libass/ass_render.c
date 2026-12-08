@@ -3361,7 +3361,7 @@ static ASS_Image **render_component_layer(RenderContext *state, CombinedBitmapIn
     }
     select_scroll_clip(state, info->scroll_id);
     if (type == IMAGE_TYPE_SHADOW) {
-        if (!info->bm_s || state->bs4_box_mode)
+        if (!info->bm_s || (state->bs4_box_mode && !info->decoration_plane))
             return tail;
         if (!info->furi_base_karaoke &&
                 info->effect_type == EF_KARAOKE_REVEAL &&
@@ -3399,6 +3399,89 @@ static ASS_Image **render_component_layer(RenderContext *state, CombinedBitmapIn
         0, 1000000, tail, IMAGE_TYPE_CHARACTER, info->image, layer, layer, rgba_tail);
 }
 
+static void decoration_clip_row(const CombinedBitmapInfo *info, int x, int y,
+                                int width, int *left, int *right)
+{
+    *left = 0;
+    *right = width;
+    for (unsigned i = 0; i < info->decoration_clip_count; i++) {
+        const double *p = info->decoration_clip[i];
+        double c = p[1] * (y + 0.5) + p[2];
+        if (!p[0]) {
+            if (c < 0)
+                *right = 0;
+            continue;
+        }
+        double edge = -c / p[0] - x - 0.5;
+        double cut = p[0] > 0 ? ceil(edge) : floor(edge) + 1;
+        int col = (int) FFMINMAX(cut, 0, width);
+        if (p[0] > 0)
+            *left = FFMAX(*left, col);
+        else
+            *right = FFMIN(*right, col);
+    }
+    *right = FFMAX(*left, *right);
+}
+
+static void clip_decoration_pixels(const CombinedBitmapInfo *info, uint8_t *bitmap,
+                                   int x, int y, int w, int h, int stride, int channels)
+{
+    for (int row = 0; row < h; row++) {
+        int left, right;
+        decoration_clip_row(info, x, y + row, w, &left, &right);
+        uint8_t *p = bitmap + (size_t) row * stride;
+        memset(p, 0, (size_t) left * channels);
+        memset(p + (size_t) right * channels, 0, (size_t) (w - right) * channels);
+    }
+}
+
+static ASS_Image **render_decoration_plane(RenderContext *state, int plane,
+                                           ASS_Image **tail, ASS_ImageRGBA ***rgba_tail)
+{
+    TextInfo *text = &state->text_info;
+    for (unsigned i = 0; i < text->n_bitmaps; i++) {
+        CombinedBitmapInfo *info = &text->combined_bitmaps[i];
+        if (info->decoration_plane != plane)
+            continue;
+        int x0 = state->clip_x0, x1 = state->clip_x1;
+        bool row_clip = info->decoration_clip_count != 0;
+        if (row_clip && !state->clip_mode) {
+            bool upright = true;
+            for (unsigned j = 0; j < info->decoration_clip_count; j++)
+                upright &= info->decoration_clip[j][1] == 0;
+            if (upright) {
+                int left, right;
+                decoration_clip_row(info, 0, 0, state->renderer->width, &left, &right);
+                state->clip_x0 = FFMAX(x0, left);
+                state->clip_x1 = FFMIN(x1, right);
+                row_clip = false;
+            }
+        }
+        ASS_Image **first = tail;
+        ASS_ImageRGBA **rgba_first = rgba_tail ? *rgba_tail : NULL;
+        tail = render_component_layer(state, info, tail, rgba_tail, IMAGE_TYPE_SHADOW);
+        tail = render_component_layer(state, info, tail, rgba_tail, IMAGE_TYPE_OUTLINE);
+        tail = render_component_layer(state, info, tail, rgba_tail, IMAGE_TYPE_CHARACTER);
+        state->clip_x0 = x0;
+        state->clip_x1 = x1;
+        if (!row_clip)
+            continue;
+        *tail = NULL;
+        for (ASS_Image *img = *first; img; img = img->next)
+            if (img->w > 0 && img->h > 0 && make_knockout_writable(state->renderer, img))
+                clip_decoration_pixels(info, img->bitmap, img->dst_x, img->dst_y,
+                                       img->w, img->h, img->stride, 1);
+        if (rgba_tail) {
+            **rgba_tail = NULL;
+            for (ASS_ImageRGBA *img = *rgba_first; img; img = img->next)
+                if (ass_rgba_image_view_valid(img, "decoration paint span"))
+                    clip_decoration_pixels(info, img->rgba, img->dst_x, img->dst_y,
+                                           img->w, img->h, img->stride, 4);
+        }
+    }
+    return tail;
+}
+
 /* Legacy events paint by layer; modern components each complete their own
  * shadow, border and fill before the next component is composited. */
 static ASS_Image *render_text(RenderContext *state, ASS_ImageRGBA **out_rgba)
@@ -3411,9 +3494,11 @@ static ASS_Image *render_text(RenderContext *state, ASS_ImageRGBA **out_rgba)
     unsigned n_bitmaps = state->text_info.n_bitmaps;
     CombinedBitmapInfo *bitmaps = state->text_info.combined_bitmaps;
     static const int types[] = { IMAGE_TYPE_SHADOW, IMAGE_TYPE_OUTLINE, IMAGE_TYPE_CHARACTER };
+    if (state->has_advanced_decoration)
+        tail = render_decoration_plane(state, -1, tail, color);
     for (int pass = 0; pass < 3; pass++)
         for (unsigned i = 0; i < n_bitmaps; i++)
-            if (!bitmaps[i].modern_drawing)
+            if (!bitmaps[i].modern_drawing && !bitmaps[i].decoration_plane)
                 tail = render_component_layer(state, &bitmaps[i], tail, color, types[pass]);
     if (state->next_drawing_group) {
         for (unsigned i = 0; i < n_bitmaps; i++) {
@@ -3434,6 +3519,8 @@ static ASS_Image *render_text(RenderContext *state, ASS_ImageRGBA **out_rgba)
             }
         }
     }
+    if (state->has_advanced_decoration)
+        tail = render_decoration_plane(state, 1, tail, color);
 
     *tail = 0;
     state->chat_clip_active = false;
@@ -4085,6 +4172,8 @@ void ass_reset_render_context_explicit(RenderContext *state, ASS_Style *style,
         (style->Underline ? DECO_UNDERLINE : 0) |
         (style->StrikeOut ? DECO_STRIKETHROUGH : 0);
     state->decoration_extension = 0;
+    state->decoration_snapshot = NULL;
+    memset(state->advanced_decoration, 0, sizeof(state->advanced_decoration));
     state->decoration_color_set = false;
     state->decoration_alpha_set = false;
     state->decoration_color = 0;
@@ -4138,6 +4227,9 @@ void ass_reset_render_context_explicit(RenderContext *state, ASS_Style *style,
     if (render_priv->track->parser_priv &&
             render_priv->track->parser_priv->style_extensions)
         ass_apply_style_extension(state, extension_sid);
+    memcpy(state->default_decoration, state->advanced_decoration, sizeof(state->default_decoration));
+    state->default_decoration_extension = state->decoration_extension;
+    state->has_decoration_extension |= state->decoration_extension != 0;
     state->default_slide_direction = state->gradient_slide.direction;
     apply_actor_colorcoding(state, explicit_style_reset, active_style_name);
     state->default_slide_direction = state->gradient_slide.direction;
@@ -4198,6 +4290,7 @@ init_render_context(RenderContext *state, ASS_Event *event, bool chat_enabled)
     state->drawing_group = state->next_drawing_group = 0;
     state->drawing_tail = NULL;
     state->has_decoration_extension = false;
+    state->has_advanced_decoration = false;
     state->pbo = 0;
     state->movevc = (MoveVCState) {0};
     state->motion = (MotionState) {0};
@@ -4351,6 +4444,38 @@ static bool ensure_column_glyph_capacity(TextInfo *text_info)
     return true;
 }
 
+static bool has_decoration_spec(const DecorationSpec *spec)
+{
+    return spec->fields || spec->gradient.active || spec->separate || spec->layer;
+}
+
+static const DecorationSnapshot *capture_decoration_specs(RenderContext *state)
+{
+    if (state->decoration_snapshot)
+        return state->decoration_snapshot;
+    if (!has_decoration_spec(&state->advanced_decoration[0]) &&
+            !has_decoration_spec(&state->advanced_decoration[1]))
+        return NULL;
+    DecorationSnapshot *snapshot = malloc(sizeof(*snapshot));
+    if (!snapshot)
+        return NULL;
+    memcpy(snapshot->spec, state->advanced_decoration, sizeof(snapshot->spec));
+    snapshot->next = state->decoration_snapshots;
+    state->decoration_snapshots = snapshot;
+    state->decoration_snapshot = snapshot;
+    return snapshot;
+}
+
+static void apply_column_decoration(RenderContext *state, const ColumnStyleState *style)
+{
+    if (style->advanced_decoration)
+        memcpy(state->advanced_decoration, style->advanced_decoration->spec,
+               sizeof(state->advanced_decoration));
+    else
+        memset(state->advanced_decoration, 0, sizeof(state->advanced_decoration));
+    state->decoration_snapshot = style->advanced_decoration;
+}
+
 static void capture_column_style(RenderContext *state, ColumnStyleState *style,
                                  unsigned fields)
 {
@@ -4379,6 +4504,8 @@ static void capture_column_style(RenderContext *state, ColumnStyleState *style,
         style->decoration_alpha_set = state->decoration_alpha_set;
         style->decoration_alpha = state->decoration_alpha;
     }
+    if (fields & COLUMN_STYLE_ADVANCED_DECORATION)
+        style->advanced_decoration = capture_decoration_specs(state);
     if (fields & COLUMN_STYLE_BORDER_X)
         style->border_x = state->border_x;
     if (fields & COLUMN_STYLE_BORDER_Y)
@@ -4443,6 +4570,8 @@ static void apply_column_base_style(RenderContext *state)
     state->decoration_alpha_set = style->decoration_alpha_set;
     state->decoration_color = style->decoration_color;
     state->decoration_alpha = style->decoration_alpha;
+    if (style->mask & COLUMN_STYLE_ADVANCED_DECORATION)
+        apply_column_decoration(state, style);
     state->border_x = style->border_x;
     state->border_y = style->border_y;
     memcpy(state->border_layers, style->border_layers,
@@ -4531,6 +4660,8 @@ static void apply_column_default_style(RenderContext *state,
         state->decoration_alpha = style->decoration_alpha;
         ass_mangetsu_gradient_layer_reset(&state->mangetsu_gradient.alpha[4]);
     }
+    if (fields & COLUMN_STYLE_ADVANCED_DECORATION)
+        apply_column_decoration(state, style);
     if (fields & COLUMN_STYLE_BORDER_X) {
         state->border_x = style->border_x;
         sync_border = true;
@@ -4722,6 +4853,12 @@ static void free_render_context(RenderContext *state)
     state->drawing_tail = NULL;
     free_furi_groups(&state->text_info);
     free_column_layout(&state->text_info);
+    while (state->decoration_snapshots) {
+        DecorationSnapshot *snapshot = state->decoration_snapshots;
+        state->decoration_snapshots = snapshot->next;
+        free(snapshot);
+    }
+    state->decoration_snapshot = NULL;
     free(state->text_info.karaoke_segments);
     state->text_info.karaoke_segments = NULL;
     state->text_info.n_karaoke_segments = 0;
@@ -6456,6 +6593,19 @@ static bool append_glyph_to_target(RenderContext *state,
     int decoration_flags = info->flags & (DECO_UNDERLINE | DECO_STRIKETHROUGH);
     if (!drawing_text.str)
         info->decoration_extension = decoration_flags & state->decoration_extension;
+    if (decoration_flags && !drawing_text.str && !is_furi && !state->native_vertical) {
+        for (int k = 0; k < 2; k++)
+            if ((decoration_flags & (1u << k)) && has_decoration_spec(&state->advanced_decoration[k]))
+                info->advanced_decoration_flags |= 1u << k;
+        if (info->advanced_decoration_flags) {
+            info->advanced_decoration = capture_decoration_specs(state);
+            if (!info->advanced_decoration)
+                return false;
+            info->shared_decoration_paint =
+                state->decoration_color_set | (state->decoration_alpha_set << 1);
+            state->has_advanced_decoration = true;
+        }
+    }
     info->has_custom_decoration =
         decoration_flags && (state->decoration_color_set ||
                              state->decoration_alpha_set ||
@@ -10630,6 +10780,7 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 current_info->line = info->line;
                 current_info->from_drawing = info->drawing_text.str != NULL;
                 current_info->modern_drawing = info->drawing_group != 0;
+                current_info->decoration_plane = 0;
                 current_info->knockout = NULL;
                 current_info->knockout_rect = (ASS_Rect) {0};
                 current_info->draw_sub_x = 0;
@@ -10895,24 +11046,27 @@ static void measure_decoration_extensions(RenderContext *state)
 
 static bool append_decoration_bitmap_info(RenderContext *state,
                                           GlyphInfo *info,
+                                          GlyphInfo *prepared, int plane,
+                                          const double clip[2][3], int clip_count,
                                           unsigned *nb_bitmaps,
                                           CombinedBitmapInfo **combined_info)
 {
     TextInfo *text_info = &state->text_info;
-    GlyphInfo deco = *info;
+    GlyphInfo deco = prepared ? *prepared : *info;
     deco.next = NULL;
-    deco.flags = info->decoration_flags | DECO_ONLY;
-    memcpy(deco.c, info->decoration_c, sizeof(deco.c));
-    MangetsuGradientLayer decoration_gradient =
-        deco.mangetsu_gradient.layer[4];
-    MangetsuGradientLayer decoration_alpha_gradient =
-        deco.mangetsu_gradient.alpha[4];
-    ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
-    if (decoration_gradient.active)
-        deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
-    if (decoration_alpha_gradient.active)
-        deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
-    deco.outline = NULL;
+    if (!prepared) {
+        deco.flags = (info->decoration_flags & ~info->advanced_decoration_flags) | DECO_ONLY;
+        memcpy(deco.c, info->decoration_c, sizeof(deco.c));
+        MangetsuGradientLayer decoration_gradient = deco.mangetsu_gradient.layer[4];
+        MangetsuGradientLayer decoration_alpha_gradient = deco.mangetsu_gradient.alpha[4];
+        ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
+        if (decoration_gradient.active)
+            deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
+        if (decoration_alpha_gradient.active)
+            deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
+        deco.outline = NULL;
+        get_outline_glyph(state, &deco);
+    }
     deco.distorted_outline = NULL;
     deco.has_distort_bitmap = false;
     deco.has_distort_outline = false;
@@ -10920,7 +11074,6 @@ static bool append_decoration_bitmap_info(RenderContext *state,
     for (int j = 0; j < ASS_BORDER_LAYERS_MAX - 1; j++)
         deco.bm_border[j] = NULL;
 
-    get_outline_glyph(state, &deco);
     if (!deco.outline)
         return true;
 
@@ -10953,6 +11106,10 @@ static bool append_decoration_bitmap_info(RenderContext *state,
 
     CombinedBitmapInfo *current_info = &(*combined_info)[(*nb_bitmaps)++];
     memset(current_info, 0, sizeof(*current_info));
+    current_info->decoration_plane = plane;
+    current_info->decoration_clip_count = clip_count;
+    if (clip_count)
+        memcpy(current_info->decoration_clip, clip, clip_count * sizeof(*clip));
     memcpy(&current_info->c, &deco.c, sizeof(deco.c));
     memcpy(&current_info->base_c, &deco.c, sizeof(deco.c));
     current_info->gradient = deco.gradient;
@@ -11058,9 +11215,298 @@ static void render_decoration_list_to_bitmaps(RenderContext *state,
 {
     for (int i = 0; i < length; i++) {
         for (GlyphInfo *info = glyphs + i; info; info = info->next) {
-            if (!info->has_custom_decoration || info->skip)
+            if (!info->has_custom_decoration || info->skip ||
+                    !(info->decoration_flags & ~info->advanced_decoration_flags &
+                      (DECO_UNDERLINE | DECO_STRIKETHROUGH)))
                 continue;
-            append_decoration_bitmap_info(state, info, nb_bitmaps, combined_info);
+            append_decoration_bitmap_info(state, info, NULL, 0, NULL, 0,
+                                          nb_bitmaps, combined_info);
+        }
+    }
+}
+
+/* Keep the measured outline extents. Only the outline passed to the bitmap
+ * and distortion stages loses the bands that are going to be painted apart. */
+static void remove_advanced_decoration_outlines(RenderContext *state,
+                                                GlyphInfo *glyphs, int length)
+{
+    for (int i = 0; i < length; i++)
+        for (GlyphInfo *g = glyphs + i; g; g = g->next) {
+            int flags = g->flags;
+            if (!(flags & g->advanced_decoration_flags) || g->skip)
+                continue;
+            g->flags &= ~g->advanced_decoration_flags;
+            OutlineHashValue *outline = lookup_font_outline(state->renderer, g);
+            g->flags = flags;
+            if (outline && outline->valid)
+                g->outline = outline;
+        }
+}
+
+static double decoration_value(const DecorationSpec *spec, int property,
+                               double inherited, double units)
+{
+    if (!(spec->fields & (1u << property)))
+        return inherited;
+    DecorationNumber n = spec->numbers[property];
+    return n.value * units + n.inherited * inherited;
+}
+
+static void prepare_decoration_paint(GlyphInfo *g, const DecorationSpec *spec)
+{
+    MangetsuGradientState *rich = &g->mangetsu_gradient;
+    if (spec->gradient.active || (spec->fields & (1u << DEC_COLOR)) ||
+            (g->shared_decoration_paint & 1) || rich->layer[4].active) {
+        if (spec->fields & (1u << DEC_COLOR))
+            g->c[0] = (spec->colors[0] & 0xFFFFFF00u) | _a(g->c[0]);
+        else if (g->shared_decoration_paint & 1)
+            g->c[0] = (g->decoration_c[0] & 0xFFFFFF00u) | _a(g->c[0]);
+        ass_gradient_values_disable_color(&g->gradient.layer[0], g->c[0], 1);
+        rich->layer[0] = spec->gradient.active ? spec->gradient :
+            spec->fields & (1u << DEC_COLOR) ? (MangetsuGradientLayer) {0} : rich->layer[4];
+        clear_image_fill_layer(&g->image_fill.layer[0]);
+    }
+    if ((spec->fields & (1u << DEC_ALPHA)) ||
+            (g->shared_decoration_paint & 2) || rich->alpha[4].active) {
+        uint32_t alpha = spec->fields & (1u << DEC_ALPHA) ? spec->colors[1] :
+            g->shared_decoration_paint & 2 ? _a(g->decoration_c[0]) : _a(g->c[0]);
+        g->c[0] = (g->c[0] & 0xFFFFFF00u) | alpha;
+        ass_gradient_values_disable_alpha(&g->gradient.layer[0], alpha, 1);
+        rich->alpha[0] = spec->fields & (1u << DEC_ALPHA) ?
+            (MangetsuGradientLayer) {0} : rich->alpha[4];
+    }
+    g->c[1] = g->c[0];
+    g->gradient.layer[1] = g->gradient.layer[0];
+    rich->layer[1] = rich->layer[0];
+    rich->alpha[1] = rich->alpha[0];
+    g->image_fill.layer[1] = g->image_fill.layer[0];
+    if (spec->fields & (1u << DEC_BORDER)) {
+        g->border_x = FFMINMAX(decoration_value(spec, DEC_BORDER, g->border_x, 1), 0, 1024);
+        g->border_y = FFMINMAX(decoration_value(spec, DEC_BORDER, g->border_y, 1), 0, 1024);
+        g->border_layers[0].size_x = g->border_x;
+        g->border_layers[0].size_y = g->border_y;
+        g->border_layers[0].enabled = g->border_x > 0 || g->border_y > 0;
+        memset(g->border_layers + 1, 0, sizeof(g->border_layers) - sizeof(g->border_layers[0]));
+    }
+    if (spec->fields & (1u << DEC_BORDER_COLOR)) {
+        g->c[2] = (spec->colors[2] & 0xFFFFFF00u) | _a(g->c[2]);
+        ass_gradient_values_disable_color(&g->gradient.layer[2], g->c[2], 1);
+        ass_mangetsu_gradient_layer_reset(&rich->border[0]);
+    }
+    if (spec->fields & (1u << DEC_BORDER_ALPHA)) {
+        g->c[2] = (g->c[2] & 0xFFFFFF00u) | spec->colors[3];
+        ass_gradient_values_disable_alpha(&g->gradient.layer[2], _a(g->c[2]), 1);
+        ass_mangetsu_gradient_layer_reset(&rich->border_alpha[0]);
+    }
+    g->border_layers[0].color = g->c[2];
+    g->border_layers[0].gradient = g->gradient.layer[2];
+    if (spec->fields & (1u << DEC_SHADOW)) {
+        g->shadow_x = FFMINMAX(decoration_value(spec, DEC_SHADOW, g->shadow_x, 1), -1024, 1024);
+        g->shadow_y = FFMINMAX(decoration_value(spec, DEC_SHADOW, g->shadow_y, 1), -1024, 1024);
+    }
+    if (spec->fields & (1u << DEC_BLUR)) {
+        g->blur_x = FFMINMAX(decoration_value(spec, DEC_BLUR, g->blur_x, 1), 0, 100);
+        g->blur_y = FFMINMAX(decoration_value(spec, DEC_BLUR, g->blur_y, 1), 0, 100);
+    }
+    // The event's box still uses the original text geometry.
+    g->border_style = 1;
+    g->effect_type = EF_NONE;
+    g->curved_karaoke = g->furi_base_karaoke = false;
+}
+
+static bool same_decoration_geometry(const GlyphInfo *a, const GlyphInfo *b, int kind)
+{
+    if (a->line != b->line || a->font != b->font || a->font_size != b->font_size ||
+            a->pos.y != b->pos.y || a->scale_x != b->scale_x || a->scale_y != b->scale_y ||
+            a->scale_fix != b->scale_fix || a->frx != b->frx || a->fry != b->fry ||
+            a->frz != b->frz || a->curved_angle != b->curved_angle || a->z != b->z ||
+            a->fax != b->fax || a->fay != b->fay || a->ortho != b->ortho ||
+            a->chat_part != b->chat_part || a->scroll_id != b->scroll_id ||
+            a->jitter_dx != b->jitter_dx || a->jitter_dy != b->jitter_dy ||
+            ((a->flags ^ b->flags) & DECO_ROTATE))
+        return false;
+    const DecorationSpec *u = &a->advanced_decoration->spec[kind];
+    const DecorationSpec *v = &b->advanced_decoration->spec[kind];
+    unsigned mask = (1u << (DEC_RADIUS + 1)) - 1;
+    return u == v || (!((u->fields ^ v->fields) & mask) &&
+        !memcmp(u->numbers, v->numbers, (DEC_RADIUS + 1) * sizeof(*u->numbers)));
+}
+
+static bool decoration_paint_equal(const GlyphInfo *a, const GlyphInfo *b, int kind)
+{
+    const DecorationSpec *u = &a->advanced_decoration->spec[kind];
+    const DecorationSpec *v = &b->advanced_decoration->spec[kind];
+    return (u == v || (u->fields == v->fields && u->layer == v->layer &&
+             !memcmp(u->numbers, v->numbers, sizeof(u->numbers)) &&
+             !memcmp(u->colors, v->colors, sizeof(u->colors)) &&
+             ass_mangetsu_gradient_layer_equal(&u->gradient, &v->gradient))) &&
+        a->shared_decoration_paint == b->shared_decoration_paint &&
+        !memcmp(a->decoration_c, b->decoration_c, sizeof(a->decoration_c)) &&
+        !memcmp(a->c, b->c, sizeof(a->c)) && a->fade == b->fade &&
+        a->fade_color.active == b->fade_color.active &&
+        a->fade_color.color == b->fade_color.color &&
+        a->fade_color.amount == b->fade_color.amount &&
+        a->positioned_alpha_mask == b->positioned_alpha_mask &&
+        a->blend_mode == b->blend_mode && a->be == b->be &&
+        a->border_x == b->border_x && a->border_y == b->border_y &&
+        a->shadow_x == b->shadow_x && a->shadow_y == b->shadow_y &&
+        a->blur_x == b->blur_x && a->blur_y == b->blur_y &&
+        border_layers_state_equal(a->border_layers, b->border_layers) &&
+        image_fill_state_equal(&a->image_fill, &b->image_fill) &&
+        ass_gradient_equal(&a->gradient, &b->gradient) &&
+        ass_mangetsu_gradient_state_equal(&a->mangetsu_gradient, &b->mangetsu_gradient);
+}
+
+/* An internal paint seam clips the already filtered geometry along its
+ * transformed baseline. Only the physical ends have corners or end borders. */
+static bool decoration_span_plane(double m[3][3], double x, bool left, double p[3])
+{
+    double v[3];
+    for (int i = 0; i < 3; i++)
+        v[i] = m[i][0] * x + m[i][2];
+    double a = v[1] * m[2][1] - v[2] * m[1][1];
+    double b = v[2] * m[0][1] - v[0] * m[2][1];
+    double c = v[0] * m[1][1] - v[1] * m[0][1];
+    double length = hypot(a, b);
+    double side = a * m[0][0] + b * m[1][0] + c * m[2][0];
+    if (!(length > 0) || !isfinite(length) || !isfinite(c) || !isfinite(side) || !side)
+        return false;
+    double sign = (side > 0) == left ? 1 : -1;
+    p[0] = sign * a / length;
+    p[1] = sign * b / length;
+    p[2] = sign * c / (64 * length) - (left ? 0 : 1e-8);
+    return isfinite(p[2]);
+}
+
+static GlyphInfo *decoration_glyph(TextInfo *text, const FriBidiStrIndex *map, int index)
+{
+    return &text->glyphs[map ? map[index] : index];
+}
+
+static bool decoration_glyph_visible(const GlyphInfo *glyph)
+{
+    return !glyph->skip && glyph->symbol && glyph->symbol != '\n' &&
+        glyph->cluster_advance.x > 0;
+}
+
+static void render_advanced_decoration_band(RenderContext *state, TextInfo *text,
+                                             const FriBidiStrIndex *map,
+                                             int start, int end, GlyphInfo *last, int kind,
+                                             unsigned *nb_bitmaps, CombinedBitmapInfo **combined)
+{
+    GlyphInfo *first = decoration_glyph(text, map, start);
+    const DecorationSpec *spec = &first->advanced_decoration->spec[kind];
+    GlyphInfo deco = *first;
+    deco.flags = (first->flags & DECO_ROTATE) | (1u << kind) | DECO_ONLY;
+    deco.decoration_pad_left = 0;
+    deco.decoration_pad_right[0] = deco.decoration_pad_right[1] = 0;
+    OutlineHashValue *metrics = lookup_font_outline(state->renderer, &deco);
+    if (!metrics || !metrics->valid || !metrics->outline[0].n_segments)
+        return;
+
+    double par = state->renderer->par_scale_x;
+    double unit_x = 64 * state->screen_scale_x / par * first->scale_x * first->scale_fix;
+    double unit_y = 64 * state->screen_scale_y * first->scale_y * first->scale_fix;
+    double left = first->decoration_pad_left - decoration_value(spec, DEC_LEFT, 0, unit_x);
+    double advance = last->outline ? last->outline->advance * last->scale_x : 0;
+    advance = FFMAX(advance, last->cluster_advance.x - (double) last->hspacing_scaled);
+    advance = FFMAX(advance, last->decoration_pad_right[kind]);
+    double right = (last->pos.x - (double) first->pos.x) / par + advance +
+        decoration_value(spec, DEC_RIGHT, 0, unit_x);
+    double width = right - left;
+    double height = decoration_value(spec, DEC_THICKNESS,
+        (metrics->cbox.y_max - metrics->cbox.y_min) * first->scale_y, unit_y);
+    double center = (metrics->cbox.y_min + (double) metrics->cbox.y_max) *
+        first->scale_y / 2 + decoration_value(spec, DEC_OFFSET, 0, unit_y);
+    if (!(width > 0 && width <= OUTLINE_MAX / 4 && height > 0 &&
+            height <= OUTLINE_MAX / 4 && fabs(left) <= OUTLINE_MAX / 4 &&
+            fabs(center) <= OUTLINE_MAX / 4))
+        return;
+
+    OutlineHashKey key = {.type = OUTLINE_BOX};
+    double source = 64;
+    double radius_x = decoration_value(spec, DEC_RADIUS, 0, unit_x);
+    double radius_y = decoration_value(spec, DEC_RADIUS, 0, unit_y);
+    if (radius_x > 0 && radius_y > 0) {
+        double factor = fmin(1, fmin(width / (2 * radius_x), height / (2 * radius_y)));
+        int rx = ass_lrint(factor * radius_x / width * BS4_ROUNDED_BOX_SCALE);
+        int ry = ass_lrint(factor * radius_y / height * BS4_ROUNDED_BOX_SCALE);
+        if (rx && ry) {
+            key.type = OUTLINE_ROUNDED_BOX;
+            key.u.rounded_box.radius_x = rx;
+            key.u.rounded_box.radius_y = ry;
+            source = BS4_ROUNDED_BOX_SCALE;
+        }
+    }
+    OutlineHashValue *outline = ass_cache_get(state->renderer->cache.outline_cache, &key,
+                                              state->renderer);
+    if (!outline || !outline->valid)
+        return;
+    double m[3][3];
+    calc_transform_matrix(state, &deco, m, NULL);
+    for (int at = start; at < end;) {
+        GlyphInfo *paint = decoration_glyph(text, map, at);
+        int next = at + 1;
+        for (; next < end; next++) {
+            GlyphInfo *g = decoration_glyph(text, map, next);
+            if (decoration_glyph_visible(g) && !decoration_paint_equal(paint, g, kind))
+                break;
+        }
+        double clip[2][3];
+        int count = 0;
+        if (at > start) {
+            double x = (paint->pos.x - (double) first->pos.x) / par;
+            count += decoration_span_plane(m, x, true, clip[count]);
+        }
+        if (next < end) {
+            double x = (decoration_glyph(text, map, next)->pos.x - (double) first->pos.x) / par;
+            count += decoration_span_plane(m, x, false, clip[count]);
+        }
+
+        deco = *paint;
+        deco.pos = first->pos;
+        deco.shift = first->shift;
+        deco.asc = first->asc;
+        deco.outline = outline;
+        deco.transform.scale = (ASS_DVector) {width / source, height / source};
+        deco.transform.offset = (ASS_DVector) {left, center - height / 2};
+        const DecorationSpec *paint_spec = &paint->advanced_decoration->spec[kind];
+        prepare_decoration_paint(&deco, paint_spec);
+        int plane = paint_spec->layer == 0 ? (kind ? 1 : -1) : paint_spec->layer == 1 ? -1 : 1;
+        if (!append_decoration_bitmap_info(state, paint, &deco, plane, clip, count,
+                                            nb_bitmaps, combined))
+            return;
+        at = next;
+    }
+}
+
+static void render_advanced_decorations(RenderContext *state, unsigned *nb_bitmaps,
+                                        CombinedBitmapInfo **combined)
+{
+    TextInfo *text = &state->text_info;
+    const FriBidiStrIndex *map = ass_shaper_get_reorder_map(state->shaper);
+    for (int kind = 0; kind < 2; kind++) {
+        unsigned flag = 1u << kind;
+        int start = 0;
+        GlyphInfo *first = NULL, *last = NULL;
+        for (int i = 0; i <= text->length; i++) {
+            GlyphInfo *g = i < text->length ? decoration_glyph(text, map, i) : NULL;
+            if (g && !decoration_glyph_visible(g))
+                continue;
+            bool decorated = g && (g->advanced_decoration_flags & flag);
+            if (first && (!decorated || !same_decoration_geometry(first, g, kind) ||
+                          g->pos.x < last->pos.x)) {
+                render_advanced_decoration_band(state, text, map, start, i, last, kind,
+                                                nb_bitmaps, combined);
+                first = NULL;
+            }
+            if (decorated) {
+                if (!first) {
+                    first = g;
+                    start = i;
+                }
+                last = g;
+            }
         }
     }
 }
@@ -11110,6 +11556,8 @@ static void render_and_combine_glyphs(RenderContext *state, bool want_rgba)
         render_decoration_list_to_bitmaps(state, group->glyphs, group->length,
                                           &nb_bitmaps, &combined_info);
     }
+    if (state->has_advanced_decoration && !text_info->native_vertical)
+        render_advanced_decorations(state, &nb_bitmaps, &combined_info);
 
     if (state->perspective_active) {
         for (unsigned i = 0; i < nb_bitmaps && !state->perspective_failed; i++)
@@ -13491,6 +13939,9 @@ static bool render_event(RenderContext *state, ASS_Event *event,
         free(ranges);
         return true;
     }
+
+    if (state->has_advanced_decoration)
+        remove_advanced_decoration_outlines(state, text_info->glyphs, text_info->length);
 
     if (text_info->n_furi_groups)
         position_furi_groups(state);

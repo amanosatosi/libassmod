@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 414882c7274e76d946614051f52d88b755b1d94f
+          ref: fb20ed618081ac9e0444714b2d6bfd4e59dd0027
           path: baseline
       - name: Install dependencies
         run: |

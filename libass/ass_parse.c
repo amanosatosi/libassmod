@@ -1765,12 +1765,16 @@ struct ass_style_extension {
     StylePaintDefault *paints;
     struct StyleSlideExpression *slide_expressions;
     int n_slide_expressions;
+    DecorationSpec *decorations;
     StyleExtensionValue values[];
 };
 
 typedef struct StyleSlideExpression {
     size_t offset;
     ASS_Expression expression;
+    uint8_t decoration; // 0 = slide width, 1 = underline, 2 = strikeout
+    uint8_t property;
+    bool percent;
 } StyleSlideExpression;
 
 #define EXT_VALUE(field, bits) {offsetof(RenderContext, field), \
@@ -1791,6 +1795,7 @@ typedef struct StyleSlideExpression {
     EXT_FIELD(gradient_slide.target[n][1])
 static const StyleExtensionValue extension_fields[] = {
     EXT_FIELD(fshp), EXT_FIELD(ortho),
+    EXT_FIELD(decoration_extension),
     EXT_FIELD(furi_enabled), EXT_FIELD(furi_scale_x), EXT_FIELD(furi_scale_y),
     EXT_FIELD(furi_hspacing), EXT_FIELD(furi_style), EXT_FIELD(furi_margin_x),
     EXT_FIELD(furi_margin_y), EXT_FIELD(furi_auto_placement),
@@ -1832,7 +1837,7 @@ struct ass_style_extension_builder {
     int n_paints;
     StylePaintDefault paints[2 * STYLE_PAINT_TARGETS];
     int n_slide_expressions;
-    StyleSlideExpression slide_expressions[1 + 2 * STYLE_PAINT_TARGETS];
+    StyleSlideExpression slide_expressions[1 + 2 * STYLE_PAINT_TARGETS + 2 * DEC_NUMBERS];
 };
 
 static void select_extension_field(RenderContext *state, size_t offset,
@@ -1983,13 +1988,25 @@ static void apply_extension_values(RenderContext *state,
         state->furi_offset_mode = FURI_OFFSET_LEGACY;
     }
     state->extension_defaults = patch;
+    if (patch->decorations)
+        memcpy(state->advanced_decoration, patch->decorations, sizeof(state->advanced_decoration));
     if (state->event && !state->expression_baseline) {
         for (int i = 0; i < patch->n_slide_expressions; i++) {
             const StyleSlideExpression *slide = &patch->slide_expressions[i];
             double value;
-            if (ass_expr_eval(&slide->expression, state->event->Duration,
-                              &state->expression_bounds, &value) &&
-                    value >= 0 && value <= 1000000) {
+            if (!ass_expr_eval(&slide->expression, state->event->Duration,
+                               &state->expression_bounds, &value) || fabs(value) > 1000000)
+                continue;
+            if (slide->decoration) {
+                int property = slide->property;
+                if (value < 0 && property != DEC_OFFSET && property != DEC_LEFT &&
+                        property != DEC_RIGHT && property != DEC_SHADOW)
+                    continue;
+                DecorationSpec *spec = &state->advanced_decoration[slide->decoration - 1];
+                spec->fields |= 1u << property;
+                spec->numbers[property] = slide->percent ?
+                    (DecorationNumber) {0, value / 100} : (DecorationNumber) {value, 0};
+            } else if (value >= 0) {
                 double *setting = (double *) ((unsigned char *) state + slide->offset);
                 *setting = value ? value : GRADIENT_SLIDE_SHARP;
             }
@@ -2033,6 +2050,7 @@ void ass_free_style_extension(ASS_Track *track, int sid)
         if (parser->style_extensions[sid]) {
             free(parser->style_extensions[sid]->paints);
             free(parser->style_extensions[sid]->slide_expressions);
+            free(parser->style_extensions[sid]->decorations);
         }
         free(parser->style_extensions[sid]);
         parser->style_extensions[sid] = NULL;
@@ -2154,6 +2172,22 @@ int ass_parse_style_extension(ASS_Track *track, int sid, char *text)
     }
     if (slide_bytes)
         memcpy(patch->slide_expressions, builder.slide_expressions, slide_bytes);
+    patch->decorations = NULL;
+    const DecorationSpec *deco = state->advanced_decoration;
+    if (deco[0].fields || deco[1].fields || deco[0].layer || deco[1].layer ||
+            deco[0].separate || deco[1].separate ||
+            deco[0].gradient.active || deco[1].gradient.active) {
+        patch->decorations = malloc(sizeof(state->advanced_decoration));
+        if (!patch->decorations) {
+            ass_free_override_buffers(state);
+            free(patch->slide_expressions);
+            free(patch->paints);
+            free(renderer);
+            free(patch);
+            return -1;
+        }
+        memcpy(patch->decorations, deco, sizeof(state->advanced_decoration));
+    }
     for (int i = 0; i < builder.n_slide_expressions; i++)
         parser->has_geometry_style_expressions |= builder.slide_expressions[i].expression.geometry;
     parser->style_extension_revision++;
@@ -2204,6 +2238,7 @@ int ass_parse_style_extension(ASS_Track *track, int sid, char *text)
     if (old) {
         free(old->paints);
         free(old->slide_expressions);
+        free(old->decorations);
     }
     free(old);
     return 0;
@@ -5074,9 +5109,38 @@ static int box_padding_axis(char *p, char *end)
     return -1;
 }
 
+enum { DEC_GRADIENT = DEC_BORDER_ALPHA + 1, DEC_SEPARATE, DEC_LAYER, DEC_EXTEND };
+
+static int decoration_tag(const char *p, const char *end, const char **value)
+{
+    static const char *const names[] = {
+        [DEC_THICKNESS] = "t", [DEC_OFFSET] = "y", [DEC_LEFT] = "pad",
+        [DEC_RADIUS] = "rnd", [DEC_BORDER] = "bord", [DEC_SHADOW] = "shad",
+        [DEC_BLUR] = "blur", [DEC_COLOR] = "c", [DEC_ALPHA] = "a",
+        [DEC_BORDER_COLOR] = "bc", [DEC_BORDER_ALPHA] = "ba",
+        [DEC_GRADIENT] = "grd", [DEC_SEPARATE] = "sep", [DEC_LAYER] = "layer",
+        [DEC_EXTEND] = "le",
+    };
+    if (p == end || (*p != 'u' && *p != 's'))
+        return -1;
+    const char *first = ++p;
+    while (p < end && (*p >= 'a' && *p <= 'z'))
+        p++;
+    size_t length = p - first;
+    for (int i = 0; i <= DEC_EXTEND; i++)
+        if (names[i] && strlen(names[i]) == length && !memcmp(names[i], first, length)) {
+            *value = p;
+            return i;
+        }
+    return -1;
+}
+
 static bool style_extension_name_allowed(char *p, char *end)
 {
     StylePaintTag paint;
+    const char *value;
+    if (decoration_tag(p, end, &value) >= 0)
+        return true;
     // Read old metadata through the compatibility path only.
     if (tag_name_matches(p, end, "furipos"))
         return true;
@@ -5085,6 +5149,226 @@ static bool style_extension_name_allowed(char *p, char *end)
     int layer;
     struct arg arg;
     return style_extension_border_allowed(style_extension_border_tag(p, end, &layer, &arg));
+}
+
+static DecorationNumber decoration_number(const DecorationSpec *spec, int property)
+{
+    if (spec->fields & (1u << property))
+        return spec->numbers[property];
+    return (DecorationNumber) {0, property == DEC_THICKNESS || property >= DEC_BORDER};
+}
+
+typedef struct {
+    DecorationNumber number;
+    ASS_Expression expression;
+    bool dynamic, percent;
+} DecorationOperand;
+
+static bool decoration_operand(RenderContext *state, struct arg arg, int property,
+                               DecorationNumber prior, DecorationOperand *out)
+{
+    trim_arg_inline(&arg);
+    out->percent = property == DEC_THICKNESS && arg.end > arg.start && arg.end[-1] == '%';
+    if (out->percent)
+        arg.end--;
+    if (state->style_extension_parse && ass_expr_candidate(arg.start, arg.end, false)) {
+        out->dynamic = ass_expr_compile(arg.start, arg.end, false, &out->expression);
+        return out->dynamic;
+    }
+    NumericOperand number;
+    if (!parse_numeric_operand(state, arg, NUM_SIGNED, true, &number) || fabs(number.value) > 1000000)
+        return false;
+    if (out->percent) {
+        if (number.relative || number.value < 0)
+            return false;
+        out->number.inherited = number.value / 100;
+    } else if (number.relative) {
+        out->number = prior;
+        out->number.value += number.value;
+    } else {
+        if (number.value < 0 && property != DEC_OFFSET && property != DEC_LEFT &&
+                property != DEC_RIGHT && property != DEC_SHADOW)
+            return false;
+        out->number.value = number.value;
+    }
+    return true;
+}
+
+static void store_decoration_expression(RenderContext *state, int kind, int property,
+                                        const DecorationOperand *operand)
+{
+    struct ass_style_extension_builder *builder = state->style_extension_parse;
+    if (!builder)
+        return;
+    int slot = 0;
+    while (slot < builder->n_slide_expressions &&
+           (builder->slide_expressions[slot].decoration != kind + 1 ||
+            builder->slide_expressions[slot].property != property))
+        slot++;
+    if (operand->dynamic) {
+        builder->slide_expressions[slot] = (StyleSlideExpression) {
+            .offset = SIZE_MAX, .decoration = kind + 1, .property = property,
+            .expression = operand->expression, .percent = operand->percent,
+        };
+        builder->n_slide_expressions += slot == builder->n_slide_expressions;
+    } else if (slot < builder->n_slide_expressions) {
+        builder->slide_expressions[slot] =
+            builder->slide_expressions[--builder->n_slide_expressions];
+    }
+}
+
+static uint32_t decoration_inherited_color(RenderContext *state, int property)
+{
+    switch (property) {
+    case DEC_COLOR:
+        return state->decoration_color_set ? state->decoration_color : state->c[0];
+    case DEC_ALPHA:
+        return state->decoration_alpha_set ? state->decoration_alpha : _a(state->c[0]);
+    case DEC_BORDER_COLOR:
+        return state->c[2];
+    default:
+        return _a(state->c[2]);
+    }
+}
+
+static MangetsuGradientLayer decoration_inherited_gradient(RenderContext *state)
+{
+    if (state->mangetsu_gradient.layer[4].active)
+        return state->mangetsu_gradient.layer[4];
+    if (!state->decoration_color_set)
+        return state->mangetsu_gradient.layer[0];
+    return (MangetsuGradientLayer) {0};
+}
+
+static bool apply_decoration_tag(RenderContext *state, int kind, int property,
+                                  struct arg *args, int nargs,
+                                  const char *name_end, char *tag_end,
+                                  double pwr, bool nested)
+{
+    DecorationSpec *spec = &state->advanced_decoration[kind];
+    const DecorationSpec *base = &state->default_decoration[kind];
+    unsigned bit = 1u << property;
+    const bool reset = !nargs;
+    if (property >= DEC_SEPARATE) {
+        if (nested || nargs > 1)
+            return false;
+        int32_t value = 0;
+        if (!reset && (!parse_int32_arg_strict(args[0], &value) || value < 0 ||
+                value > (property == DEC_LAYER ? 2 : 1)))
+            return false;
+        switch (property) {
+        case DEC_SEPARATE: spec->separate = reset ? base->separate : value; break;
+        case DEC_LAYER: spec->layer = reset ? base->layer : value; break;
+        case DEC_EXTEND: {
+            unsigned flag = 1u << kind;
+            state->decoration_extension &= ~flag;
+            state->decoration_extension |= reset ?
+                state->default_decoration_extension & flag : value ? flag : 0;
+            state->has_decoration_extension |= state->decoration_extension != 0;
+            break;
+        }
+        }
+        return true;
+    }
+    if (!(pwr > 0))
+        return false;
+    if (property < DEC_NUMBERS) {
+        int count = property == DEC_LEFT ? 2 : 1;
+        if (nargs > count)
+            return false;
+        DecorationOperand operand[2] = {0};
+        for (int i = 0; i < count; i++) {
+            int field = property + i;
+            if (reset)
+                operand[i].number = decoration_number(base, field);
+            else if (!decoration_operand(state, args[i < nargs ? i : 0], field,
+                                         decoration_number(spec, field), &operand[i]))
+                return false;
+        }
+        for (int i = 0; i < count; i++) {
+            int field = property + i;
+            unsigned mask = 1u << field;
+            store_decoration_expression(state, kind, field, &operand[i]);
+            if (operand[i].dynamic)
+                continue;
+            DecorationNumber start = decoration_number(spec, field);
+            spec->numbers[field] = (DecorationNumber) {
+                calc_anim(operand[i].number.value, start.value, pwr),
+                calc_anim(operand[i].number.inherited, start.inherited, pwr),
+            };
+            if (reset && pwr >= 1)
+                spec->fields = (spec->fields & ~mask) | (base->fields & mask);
+            else
+                spec->fields |= mask;
+        }
+        return true;
+    }
+    if (property == DEC_GRADIENT) {
+        if (!reset && (*name_end != '(' || tag_end <= name_end + 1 || tag_end[-1] != ')'))
+            return false;
+        MangetsuGradientLayer target;
+        if (reset) {
+            target = base->gradient;
+        } else if (!parse_mangetsu_gradient_raw_args(state, (char *) name_end + 1,
+                                                     tag_end - 1, &target, false)) {
+            return false;
+        }
+        if (pwr >= 1) {
+            spec->gradient = target;
+            if (target.active)
+                spec->gradient.segment_id = ++state->mangetsu_gradient_next_id;
+        } else {
+            uint32_t solid = spec->fields & (1u << DEC_COLOR) ?
+                spec->colors[0] : decoration_inherited_color(state, DEC_COLOR);
+            MangetsuGradientLayer current = spec->gradient;
+            if (!current.active && !(spec->fields & (1u << DEC_COLOR)))
+                current = decoration_inherited_gradient(state);
+            if (!target.active) {
+                target = (DecorationSpec) {0}.gradient;
+                target.active = true;
+                target.type = MANGETSU_GRADIENT_TYPE_LINEAR;
+                target.n_stops = 1;
+                target.stops[0].color = base->fields & (1u << DEC_COLOR) ?
+                    base->colors[0] : decoration_inherited_color(state, DEC_COLOR);
+            }
+            if (!transform_mangetsu_gradient_layer(state, &current, &target, solid, pwr, false))
+                return false;
+            spec->gradient = current;
+        }
+        return true;
+    }
+    if (nargs > 1)
+        return false;
+    bool alpha = property == DEC_ALPHA || property == DEC_BORDER_ALPHA;
+    unsigned index = property - DEC_COLOR;
+    uint32_t inherit = decoration_inherited_color(state, property);
+    uint32_t target;
+    if (reset) {
+        target = base->fields & bit ? base->colors[index] : inherit;
+    } else if (!(alpha ? parse_decoration_alpha_arg(args[0], &target) :
+                         parse_decoration_color_arg(args[0], &target))) {
+        return false;
+    }
+    uint32_t start = spec->fields & bit ? spec->colors[index] : inherit;
+    spec->colors[index] = alpha ? mix_mangetsu_tag_alpha(start, target, pwr) :
+        mix_mangetsu_tag_color(start, target, pwr);
+    if (reset && pwr >= 1)
+        spec->fields = (spec->fields & ~bit) | (base->fields & bit);
+    else
+        spec->fields |= bit;
+    if (property == DEC_COLOR) {
+        if (reset && pwr >= 1) {
+            spec->gradient = base->gradient;
+        } else if (pwr >= 1 || !spec->gradient.active) {
+            ass_mangetsu_gradient_layer_reset(&spec->gradient);
+        } else {
+            MangetsuGradientLayer flat = spec->gradient;
+            for (int i = 0; i < flat.n_stops; i++)
+                flat.stops[i].color = target;
+            transform_mangetsu_gradient_layer(state, &spec->gradient, &flat, start, pwr, false);
+        }
+    }
+    return true;
 }
 
 static bool transform_gradient_vector(RenderContext *state, int target, bool alpha,
@@ -5563,6 +5847,32 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             continue;
         }
 
+        const char *decoration_value;
+        int deco = decoration_tag(p, name_end, &decoration_value);
+        if (deco >= 0) {
+            if (state->karaoke_only_parse || state->chat_side_only_parse ||
+                    (state->colorcode_parse && !state->style_extension_parse) || has_backslash_arg)
+                continue;
+            if (*name_end == '(') {
+                if (!balanced_args || q <= name_end + 1 || q[-1] != ')' ||
+                        (empty_args && nargs))
+                    continue;
+                while (decoration_value < name_end &&
+                        (*decoration_value == ' ' || *decoration_value == '\t'))
+                    decoration_value++;
+                if (decoration_value != name_end)
+                    continue;
+            } else {
+                push_arg(args, &nargs, (char *) decoration_value, name_end);
+            }
+            if (apply_decoration_tag(state, *p == 's', deco, args, nargs,
+                                     name_end, q, pwr, nested)) {
+                state->decoration_snapshot = NULL;
+                if (deco != DEC_EXTEND && !nested && !state->colorcode_parse)
+                    ass_column_update_default(state, COLUMN_STYLE_ADVANCED_DECORATION);
+            }
+            continue;
+        }
         StylePaintTag style_paint;
         if (state->style_extension_parse && style_paint_tag(p, name_end, &style_paint)) {
             compile_style_paint(state, &style_paint, name_end, q, args, nargs, has_backslash_arg);

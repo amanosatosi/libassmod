@@ -55,7 +55,7 @@ static void add_font(ASS_Library *lib, const char *path)
     free(data);
 }
 
-static ASS_Track *make_track(Context *ctx, const char *lines)
+static ASS_Track *make_track_with_metadata(Context *ctx, const char *metadata, const char *lines)
 {
     const char *header =
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
@@ -65,16 +65,23 @@ static ASS_Track *make_track(Context *ctx, const char *lines)
         "Alignment,MarginL,MarginR,MarginV,Encoding\n"
         "Style: Default,Deco Primary B,30,&H00FFFFFF,&H00FFFFFF,&H000000FF,&H0000FF00,"
         "0,0,0,0,100,100,0,0,1,0,0,7,20,30,20,1\n"
-        "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
-        "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,";
-    size_t size = strlen(header) + strlen(lines) + 2;
+        "Style: Other,Deco Primary B,30,&H00FFFFFF,&H00FFFFFF,&H000000FF,&H0000FF00,"
+        "0,0,0,0,100,100,0,0,1,0,0,7,20,30,20,1\n"
+        "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n";
+    const char *event = "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,";
+    size_t size = strlen(header) + strlen(metadata) + strlen(event) + strlen(lines) + 2;
     char *script = malloc(size);
     CHECK(script);
-    snprintf(script, size, "%s%s\n", header, lines);
+    snprintf(script, size, "%s%s%s%s\n", header, metadata, event, lines);
     ASS_Track *track = ass_read_memory(ctx->library, script, strlen(script), NULL);
     free(script);
     CHECK(track && track->n_events > 0);
     return track;
+}
+
+static ASS_Track *make_track(Context *ctx, const char *lines)
+{
+    return make_track_with_metadata(ctx, "", lines);
 }
 
 static void put_pixel(uint8_t *out, int x, int y, const unsigned p[4])
@@ -347,6 +354,141 @@ static void decorations(Context *ctx, bool rgba)
     VERIFY(memcmp(ctx->frame, ctx->reference, W * H * 4));
 }
 
+typedef struct { int l, t, r, b; } Ink;
+
+static Ink ink_bounds(const uint8_t *frame)
+{
+    Ink box = {W, H, -1, -1};
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            if (pixel(frame, x, y)[3] < 128)
+                continue;
+            if (x < box.l) box.l = x;
+            if (x > box.r) box.r = x;
+            if (y < box.t) box.t = y;
+            if (y > box.b) box.b = y;
+        }
+    return box;
+}
+
+static unsigned chroma_count(const uint8_t *frame, int channel)
+{
+    unsigned count = 0;
+    for (size_t i = 0; i < W * H * 4; i += 4)
+        count += frame[i + channel] > 192 && frame[i + (channel + 1) % 3] < 64 &&
+                 frame[i + (channel + 2) % 3] < 64;
+    return count;
+}
+
+static void advanced_decorations(Context *ctx, bool rgba)
+{
+    #define U "{\\an7\\pos(80,45)\\1a&HFF&\\u1\\ua&H00&"
+    test_name = "custom bands: thickness, font metrics, offsets and rotation";
+    render(ctx, U "\\ut4}AAAA", rgba, ctx->frame, -1);
+    Ink thin = ink_bounds(ctx->frame);
+    VERIFY(thin.r > thin.l + 30 && thin.b - thin.t == 3);
+    render(ctx, U "\\ut8\\uy5}AAAA", rgba, ctx->frame, -1);
+    Ink thick = ink_bounds(ctx->frame);
+    VERIFY(thick.b - thick.t == 7);
+    VERIFY(abs((thick.b + thick.t) - (thin.b + thin.t) - 10) <= 2);
+    render(ctx, U "\\ut50%}AAAA", rgba, ctx->frame, -1);
+    Ink relative = ink_bounds(ctx->frame);
+    render(ctx, U "\\ut200%}AAAA", rgba, ctx->frame, -1);
+    Ink twice = ink_bounds(ctx->frame);
+    VERIFY(relative.r > relative.l && twice.b - twice.t > (relative.b - relative.t) * 3);
+    render(ctx, U "\\fnDeco Primary A\\ut100%}AAAA", rgba, ctx->frame, -1);
+    Ink another = ink_bounds(ctx->frame);
+    VERIFY(another.r > another.l && another.t != relative.t && another.b - another.t != twice.b - twice.t);
+    compare(ctx, U "\\ut(2+2)\\uy(-2)\\fscx125\\frz15}AAAA",
+                 U "\\ut4\\uy-2\\fscx125\\frz15}AAAA", rgba);
+    compare(ctx, U "\\ut4\\uy(1/0)\\ut(inf)\\upad(1e50,-2)\\urnd-3}AAAA",
+                 U "\\ut4}AAAA", rgba);
+
+    test_name = "custom bands: asymmetric padding, caps, gaps and common bounds";
+    compare(ctx, U "\\ut8\\upad10}AAAA", U "\\ut8\\upad(10)}AAAA", rgba);
+    render(ctx, U "\\ut4\\upad(-5,10)}AAAA", rgba, ctx->frame, -1);
+    Ink inset = ink_bounds(ctx->frame);
+    VERIFY(inset.l == thin.l + 5 && inset.r == thin.r + 10);
+    render(ctx, U "\\ut8\\upad(-200,-200)}AAAA", rgba, ctx->frame, -1);
+    VERIFY(ink_bounds(ctx->frame).r == -1);
+    compare(ctx, U "\\ut8\\upad(-200,-200)}AAAA", "{\\an7\\pos(80,45)\\1a&HFF&}AAAA", rgba);
+    render(ctx, U "\\ut12\\urnd6\\upad4}AAAA", rgba, ctx->frame, -1);
+    Ink cap = ink_bounds(ctx->frame);
+    VERIFY(cap.l < thin.l && cap.r > thin.r);
+    VERIFY(pixel(ctx->frame, cap.l, cap.t)[3] < 128);
+    for (int x = cap.l + 8; x <= cap.r - 8; x++)
+        VERIFY(pixel(ctx->frame, x, cap.t + 2)[3] > 192);
+    compare(ctx, U "\\ut12\\urnd6\\upad4}AAAA", U "\\ut12\\urnd6\\upad4}AA{\\uc&HFFFFFF&}AA", rgba);
+    render(ctx, U "\\ut8\\upad3}AA{\\u0}AA{\\u1}AA", rgba, ctx->frame, -1);
+    Ink gap = ink_bounds(ctx->frame);
+    VERIFY(gap.r > gap.l + 60 && !pixel(ctx->frame, (gap.l + gap.r) / 2, gap.t + 1)[3]);
+    render(ctx, U "\\ut6\\ule1\\upad(5,10)}AAAA\\NA", rgba, ctx->frame, -1);
+    Ink extent = ink_bounds(ctx->frame);
+    VERIFY(extent.l == thin.l - 5 && extent.r == thin.r + 10);
+    VERIFY(pixel(ctx->frame, extent.r - 1, extent.b - 1)[3] > 192);
+
+    test_name = "custom bands: independent paint, stroke, gradients and order";
+    render(ctx, U "\\ut5\\uc&HFFFFFF&\\ubord3\\ubc&HFF0000&"
+        "\\s1\\st5\\sc&H0000FF&\\sa&H00&\\sbord0}AAAA", rgba, ctx->frame, -1);
+    VERIFY(chroma_count(ctx->frame, 0) > 100 && chroma_count(ctx->frame, 2) > 100);
+    render(ctx, U "\\ut4\\uc&H0000FF&\\5c&HFF0000&\\5a&HFF&}AAAA", rgba, ctx->frame, -1);
+    VERIFY(chroma_count(ctx->frame, 0) > 100 && chroma_count(ctx->frame, 2) == 0);
+    render(ctx, "{\\an7\\pos(80,45)\\s1\\st18\\sc&H0000FF&\\slayer1}AAAA",
+           rgba, ctx->frame, -1);
+    render(ctx, "{\\an7\\pos(80,45)\\s1\\st18\\sc&H0000FF&\\slayer2}AAAA",
+           rgba, ctx->reference, -1);
+    VERIFY(chroma_count(ctx->reference, 0) > chroma_count(ctx->frame, 0));
+    render(ctx, "{\\an7\\pos(80,45)\\u1\\bord3}AAAA", rgba, ctx->reference, -1);
+    render(ctx, "{\\an7\\pos(80,45)\\u1\\bord3\\usep1}AAAA", rgba, ctx->frame, -1);
+    VERIFY(memcmp(ctx->frame, ctx->reference, W * H * 4));
+    compare(ctx, "{\\an7\\pos(80,45)\\u1\\bord3\\usep0}AAAA",
+                 "{\\an7\\pos(80,45)\\u1\\bord3}AAAA", rgba);
+    if (rgba) {
+        render(ctx, U "\\ut8\\ugrd(0,&H0000FF&,&HFF0000&)\\1grd(90,&H00FF00&,&H00FF00&)}AAAAAA",
+               true, ctx->frame, -1);
+        VERIFY(chroma_count(ctx->frame, 0) > 20 && chroma_count(ctx->frame, 2) > 20 &&
+               chroma_count(ctx->frame, 1) == 0);
+    }
+
+    test_name = "custom bands: metadata, resets, animation and clipping";
+    const char *meta =
+        "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mangetsu-style,{\\ut6\\upad($dur/500)\\uc&H0000FF&\\ule1}\n"
+        "Comment: 0,0:00:00.00,0:00:00.00,Other,,0,0,0,mangetsu-style,{\\ut9\\upad2\\uc&HFF0000&}\n";
+    const char *texts[][2] = {
+        { U "}AAAA\\NA", U "\\ut6\\upad10\\uc&H0000FF&\\ule1}AAAA\\NA" },
+        { U "\\upad0}AAAA", U "\\ut6\\uc&H0000FF&\\upad0}AAAA" },
+        { U "\\upad30\\upad\\ut15\\ut\\uc&HFF0000&\\uc}AAAA",
+          U "\\ut6\\upad10\\uc&H0000FF&}AAAA" },
+        { "{\\an7\\pos(80,45)\\upad90\\r\\1a&HFF&\\u1\\ua&H00&}AAAA",
+          U "\\ut6\\upad10\\uc&H0000FF&}AAAA" },
+        { "{\\an7\\pos(80,45)\\rOther\\1a&HFF&\\u1\\ua&H00&}AAAA",
+          U "\\ut9\\upad2\\uc&HFF0000&}AAAA" },
+        { "{\\an7\\pos(80,45)}AAAA", "{\\an7\\pos(80,45)}AAAA" },
+    };
+    for (size_t i = 0; i < sizeof(texts) / sizeof(*texts); i++) {
+        ASS_Track *track = make_track_with_metadata(ctx, meta, texts[i][0]);
+        capture(ctx, track, rgba, 100, ctx->frame, -1);
+        ass_free_track(track);
+        render(ctx, texts[i][1], rgba, ctx->reference, -1);
+        VERIFY(!memcmp(ctx->frame, ctx->reference, W * H * 4));
+    }
+    ASS_Track *track = make_track(ctx, U "\\ut4\\upad0\\uc&H0000FF&"
+        "\\t(0,1000,\\ut12\\upad(8,16)\\uy6\\uc&HFF0000&)}AAAA");
+    capture(ctx, track, rgba, 500, ctx->frame, -1);
+    render(ctx, U "\\ut8\\upad(4,8)\\uy3\\uc&H800080&}AAAA", rgba, ctx->reference, -1);
+    Ink animated = ink_bounds(ctx->frame), expected = ink_bounds(ctx->reference);
+    VERIFY(animated.l == expected.l && animated.r == expected.r &&
+           animated.t == expected.t && animated.b == expected.b);
+    VERIFY(pixel(ctx->frame, (animated.l + animated.r) / 2, animated.t + 2)[2] >= 120);
+    ass_free_track(track);
+    render(ctx, U "\\ut8\\clip(90,0,110,360)}AAAA", rgba, ctx->frame, -1);
+    Ink clipped = ink_bounds(ctx->frame);
+    VERIFY(clipped.l == 90 && clipped.r == 109);
+    compare(ctx, "{\\an7\\pos(80,45)\\box1\\u1\\ut19\\uy30\\upad(60,40)\\ua&HFF&}AAAA\\NAA",
+                 "{\\an7\\pos(80,45)\\box1}AAAA\\NAA", rgba);
+    #undef U
+}
+
 static void fingerprint_legacy(Context *ctx)
 {
     test_name = "legacy fingerprint";
@@ -359,6 +501,9 @@ static void fingerprint_legacy(Context *ctx)
         "{\\an7\\pos(50,40)\\u1\\s1\\bord1\\q2\\box1}ACCA\\N{\\fs20}ACA",
         "{\\an8\\p1\\bord1\\1grd(0,&H0000FF&,&HFF0000&)}" RECT
         "{\\c&H00FF00&}m 40 30 l 60 30 60 50 40 50{\\p0}",
+        "{\\u1\\s1\\ule1\\sle1\\5c&HAA3377&\\5a&H80&\\bord2\\shad3}AACCAA\\N{\\fs18}ACA",
+        "{\\an8\\box1\\u1\\ule1\\5grd(0,&H0000FF&,&HFF0000&)}AAAACC\\NAC",
+        "{\\u1\\ule1\\col1}AAAA|AC\\NA|AACCA",
     };
     uint64_t hash = UINT64_C(14695981039346656037);
     for (int rgba = 0; rgba < 2; rgba++)
@@ -393,6 +538,22 @@ int main(int argc, char **argv)
             add_font(ctx.library, path);
         }
     }
+    if (argc > 1) {
+        const char *slash = strrchr(argv[1], '/');
+        const char *backslash = strrchr(argv[1], '\\');
+        if (backslash && (!slash || backslash > slash))
+            slash = backslash;
+        char font[4096];
+        int len = slash ? (int) (slash + 1 - argv[1]) : 0;
+        int n = snprintf(font, sizeof(font), "%.*sdecoration-primary-a.ttf", len, argv[1]);
+        CHECK(n > 0 && n < (int) sizeof(font));
+        add_font(ctx.library, font);
+    } else {
+        char font[4096];
+        int n = snprintf(font, sizeof(font), "%s/decoration-primary-a.ttf", dir ? dir : "test/fonts");
+        CHECK(n > 0 && n < (int) sizeof(font));
+        add_font(ctx.library, font);
+    }
     ctx.renderer = ass_renderer_init(ctx.library);
     CHECK(ctx.renderer);
     ass_set_fonts(ctx.renderer, NULL, "Deco Primary B", ASS_FONTPROVIDER_NONE, NULL, 1);
@@ -407,6 +568,7 @@ int main(int argc, char **argv)
         for (int rgba = 0; rgba < 2; rgba++) {
             drawings(&ctx, rgba);
             decorations(&ctx, rgba);
+            advanced_decorations(&ctx, rgba);
         }
     free(ctx.frame);
     free(ctx.reference);

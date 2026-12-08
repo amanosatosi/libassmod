@@ -427,6 +427,9 @@ typedef struct {
     uint8_t draw_sub_y;
     bool from_drawing;
     bool modern_drawing;
+    int8_t decoration_plane; // 0 legacy, -1 behind text, +1 in front
+    uint8_t decoration_clip_count;
+    double decoration_clip[2][3];
     Bitmap *knockout;
     ASS_Vector knockout_pos;
     ASS_Rect knockout_rect;
@@ -464,6 +467,30 @@ static inline JitterState ass_jitter_default_state(void)
 
 // describes a glyph
 // GlyphInfo and TextInfo are used for text centering and word-wrapping operations
+enum {
+    DEC_THICKNESS, DEC_OFFSET, DEC_LEFT, DEC_RIGHT, DEC_RADIUS,
+    DEC_BORDER, DEC_SHADOW, DEC_BLUR, DEC_NUMBERS,
+    DEC_COLOR = DEC_NUMBERS, DEC_ALPHA, DEC_BORDER_COLOR, DEC_BORDER_ALPHA,
+};
+
+typedef struct {
+    double value, inherited;
+} DecorationNumber;
+
+typedef struct {
+    unsigned fields;
+    DecorationNumber numbers[DEC_NUMBERS];
+    uint32_t colors[4];
+    MangetsuGradientLayer gradient;
+    uint8_t layer;
+    bool separate;
+} DecorationSpec;
+
+typedef struct decoration_snapshot {
+    struct decoration_snapshot *next;
+    DecorationSpec spec[2];
+} DecorationSnapshot;
+
 typedef struct glyph_info {
     const BS4Paint *box_paint;
     unsigned symbol;
@@ -551,6 +578,8 @@ typedef struct glyph_info {
     int flags;
     int decoration_flags;
     bool has_custom_decoration;
+    const DecorationSnapshot *advanced_decoration;
+    uint8_t advanced_decoration_flags, shared_decoration_paint;
     uint8_t decoration_extension;
     int32_t decoration_pad_left, decoration_pad_right[2];
     uint32_t decoration_c[4];
@@ -742,6 +771,7 @@ enum {
     COLUMN_STYLE_BLUR = 1u << 20,
     COLUMN_STYLE_BE = 1u << 21,
     COLUMN_STYLE_ALIGN = 1u << 22,
+    COLUMN_STYLE_ADVANCED_DECORATION = 1u << 23,
 };
 
 #define COLUMN_STYLE_COLOR_MASK(layer) (COLUMN_STYLE_COLOR0 << (layer))
@@ -758,6 +788,7 @@ enum {
      COLUMN_STYLE_UNDERLINE | COLUMN_STYLE_STRIKEOUT | \
      COLUMN_STYLE_ALL_COLORS | COLUMN_STYLE_ALL_ALPHAS | \
      COLUMN_STYLE_DECORATION_COLOR | COLUMN_STYLE_DECORATION_ALPHA | \
+     COLUMN_STYLE_ADVANCED_DECORATION | \
      COLUMN_STYLE_BORDER_X | COLUMN_STYLE_BORDER_Y | \
      COLUMN_STYLE_SHADOW_X | COLUMN_STYLE_SHADOW_Y | \
      COLUMN_STYLE_BLUR | COLUMN_STYLE_BE)
@@ -780,6 +811,7 @@ typedef struct {
     bool decoration_alpha_set;
     uint32_t decoration_color;
     uint32_t decoration_alpha;
+    const DecorationSnapshot *advanced_decoration;
     double border_x;
     double border_y;
     BorderLayerState border_layers[ASS_BORDER_LAYERS_MAX];
@@ -917,6 +949,11 @@ struct render_context {
     int flags;                  // decoration flags (underline/strike-through)
     uint8_t decoration_extension;
     bool has_decoration_extension;
+    bool has_advanced_decoration;
+    DecorationSpec advanced_decoration[2], default_decoration[2];
+    DecorationSnapshot *decoration_snapshots;
+    const DecorationSnapshot *decoration_snapshot;
+    uint8_t default_decoration_extension;
     bool decoration_color_set;
     bool decoration_alpha_set;
     uint32_t decoration_color;
