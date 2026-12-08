@@ -390,25 +390,46 @@ static int band_opacity(const uint8_t *frame, Ink bounds)
     return opacity;
 }
 
+static void verify_half_pixel_band(const uint8_t *frame, Ink bounds, int height)
+{
+    int center = (bounds.l + bounds.r) / 2;
+    VERIFY(bounds.r > bounds.l + 30);
+    VERIFY(bounds.b - bounds.t == height);
+    if (bounds.r < bounds.l || bounds.t < 1 || bounds.b >= H - 1)
+        return;
+    VERIFY(!pixel(frame, center, bounds.t - 1)[3]);
+    VERIFY(!pixel(frame, center, bounds.b + 1)[3]);
+    VERIFY(pixel(frame, center, bounds.t)[3] == 128);
+    VERIFY(pixel(frame, center, bounds.b)[3] == 128);
+    for (int y = bounds.t + 1; y < bounds.b; y++)
+        VERIFY(pixel(frame, center, y)[3] == 255);
+    VERIFY(band_opacity(frame, bounds) == height * 255 + 1);
+}
+
 static void advanced_decorations(Context *ctx, bool rgba)
 {
     #define U "{\\an7\\pos(80,45)\\1a&HFF&\\u1\\ua&H00&"
     test_name = "custom bands: thickness, font metrics, offsets and rotation";
     render(ctx, U "\\ut4}AAAA", rgba, ctx->frame, -1);
     Ink thin = ink_bounds(ctx->frame);
-    if (thin.b - thin.t != 3)
-        fprintf(stderr, "4-unit band rows %d..%d, integrated center opacity %d/255\n",
-                thin.t, thin.b, band_opacity(ctx->frame, thin));
-    VERIFY(thin.r > thin.l + 30 && thin.b - thin.t == 3);
-    VERIFY(abs(band_opacity(ctx->frame, thin) - 4 * 255) <= 16);
+    verify_half_pixel_band(ctx->frame, thin, 4);
     render(ctx, U "\\ut8\\uy5}AAAA", rgba, ctx->frame, -1);
     Ink thick = ink_bounds(ctx->frame);
-    if (thick.b - thick.t != 7)
-        fprintf(stderr, "8-unit band rows %d..%d, integrated center opacity %d/255\n",
-                thick.t, thick.b, band_opacity(ctx->frame, thick));
-    VERIFY(thick.b - thick.t == 7);
-    VERIFY(abs(band_opacity(ctx->frame, thick) - 8 * 255) <= 16);
+    verify_half_pixel_band(ctx->frame, thick, 8);
     VERIFY(abs((thick.b + thick.t) - (thin.b + thin.t) - 10) <= 2);
+
+    /* At the half-pixel phase both edge rows reach the 128 cutoff.
+     * A quarter-pixel offset puts just one of them above it. */
+    render(ctx, U "\\ut4\\uy0.25}AAAA", rgba, ctx->frame, -1);
+    Ink thin_shifted = ink_bounds(ctx->frame);
+    VERIFY(thin_shifted.r > thin_shifted.l + 30 && thin_shifted.b - thin_shifted.t == 3);
+    VERIFY(thin_shifted.t == thin.t + 1 && thin_shifted.b == thin.b);
+    VERIFY(abs(band_opacity(ctx->frame, thin_shifted) - 4 * 255) <= 1);
+    render(ctx, U "\\ut8\\uy5.25}AAAA", rgba, ctx->frame, -1);
+    Ink thick_shifted = ink_bounds(ctx->frame);
+    VERIFY(thick_shifted.b - thick_shifted.t == 7);
+    VERIFY(thick_shifted.t == thick.t + 1 && thick_shifted.b == thick.b);
+    VERIFY(abs(band_opacity(ctx->frame, thick_shifted) - 8 * 255) <= 1);
     render(ctx, U "\\ut50%}AAAA", rgba, ctx->frame, -1);
     Ink relative = ink_bounds(ctx->frame);
     render(ctx, U "\\ut200%}AAAA", rgba, ctx->frame, -1);
@@ -474,6 +495,11 @@ static void advanced_decorations(Context *ctx, bool rgba)
                true, ctx->frame, -1);
         VERIFY(chroma_count(ctx->frame, 0) > 20 && chroma_count(ctx->frame, 2) > 20 &&
                chroma_count(ctx->frame, 1) == 0);
+        ASS_Track *gradient = make_track(ctx, U "\\ut8\\ugrd(0,&H0000FF&,&HFF0000&)}AAAAAA");
+        ASS_RenderResult result = ass_render_frame_auto(ctx->renderer, gradient, 10, NULL);
+        VERIFY(result.use_rgba && result.imgs_rgba && ass_track_has_rgba(gradient));
+        ass_render_result_free(&result);
+        ass_free_track(gradient);
     }
 
     test_name = "custom bands: metadata, resets, animation and clipping";

@@ -11473,6 +11473,8 @@ static void render_advanced_decoration_band(RenderContext *state, TextInfo *text
         deco.transform.offset = (ASS_DVector) {left, center - height / 2};
         const DecorationSpec *paint_spec = &paint->advanced_decoration->spec[kind];
         prepare_decoration_paint(&deco, paint_spec);
+        if (deco.mangetsu_gradient.layer[0].active || deco.mangetsu_gradient.alpha[0].active)
+            state->renderer->track->has_rgba = 1;
         int plane = paint_spec->layer == 0 ? (kind ? 1 : -1) : paint_spec->layer == 1 ? -1 : 1;
         if (!append_decoration_bitmap_info(state, paint, &deco, plane, clip, count,
                                             nb_bitmaps, combined))
