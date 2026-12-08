@@ -1,0 +1,60 @@
+name: MSVC drawing crash trace
+on:
+  workflow_dispatch:
+  push:
+    branches: [mangetsu]
+    paths: ['.github/workflows/msvc-drawing-crash-trace.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: d033d1858946f07cceeea60db07cbee722b10e2c
+          path: baseline
+      - name: Build the failing MSVC x64 revision
+        run: |
+          $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          python -m pip install meson
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install nasm -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item test/modern_drawing_selftest.c baseline/test/modern_drawing_selftest.c
+          Set-Location baseline
+          meson wrap update-db
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          meson setup build --wrap-mode=nopromote -Dtest=enabled -Ddefault_library=shared -Dharfbuzz:icu=disabled
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          meson compile -C build modern_drawing_unit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Capture the access violation in CDB
+        run: |
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          $cdb = Get-ChildItem "$kits\Debuggers\x64\cdb.exe", "$kits\Debuggers\*\x64\cdb.exe", "$kits\bin\*\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$cdb) { throw 'Windows SDK Console Debugger (cdb.exe) missing' }
+          $build = (Resolve-Path baseline/build).Path
+          $dllDirs = Get-ChildItem -LiteralPath $build -Recurse -File -Filter '*.dll' | Select-Object -ExpandProperty DirectoryName -Unique
+          $env:PATH = ($dllDirs -join ';') + ';' + $env:PATH
+          $test = Join-Path $build 'test/modern_drawing_unit.exe'
+          $fonts = @('decoration-primary-b.ttf', 'NotoSansMyanmar-Regular.ttf', 'native-vertical-furi.ttf') |
+            ForEach-Object { (Resolve-Path "baseline/test/fonts/$_").Path }
+          & $cdb.FullName -logo baseline-crash.txt -c 'sxd av; g; .ecxr; .exr -1; kv; r; u @rip L2; q' $test @fonts
+          if (!(Select-String -Path baseline-crash.txt -Pattern 'c0000005' -Quiet)) {
+            throw 'The baseline did not reproduce the access violation'
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msvc-drawing-crash
+          path: baseline-crash.txt

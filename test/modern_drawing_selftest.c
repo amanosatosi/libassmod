@@ -13,6 +13,7 @@
 enum { W = 640, H = 360 };
 static const char *test_name;
 static unsigned failures;
+static unsigned captures;
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "%s:%d (%s): %s\n", __FILE__, __LINE__, test_name, #c); \
     exit(1); \
@@ -88,6 +89,10 @@ static void put_pixel(uint8_t *out, int x, int y, const unsigned p[4])
 static void capture(Context *ctx, ASS_Track *track, bool rgba, long long time,
                     uint8_t *frame, int type)
 {
+    fprintf(stderr, "%s / %s / capture %u at %lld ms\n",
+            test_name, rgba ? "ass_render_frame_rgba" : "ass_render_frame",
+            ++captures, time);
+    fflush(stderr);
     memset(frame, 0, W * H * 4);
     if (rgba) {
         ASS_ImageRGBA *images = ass_render_frame_rgba(ctx->renderer, track, time, NULL);
