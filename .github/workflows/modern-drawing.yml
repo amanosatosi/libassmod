@@ -14,9 +14,12 @@ on:
       - 'test/modern_drawing_*.c'
 permissions:
   contents: read
+concurrency:
+  group: modern-drawing-benchmark-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verification:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -26,9 +29,12 @@ jobs:
           path: baseline
       - name: Install dependencies
         run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 install -y \
-            meson ninja-build nasm libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libpng-dev
+          packages=(meson ninja-build libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libpng-dev)
+          apt=(sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=25)
+          if ! "${apt[@]}" install -y --no-install-recommends "${packages[@]}"; then
+            "${apt[@]}" update
+            "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
           mkdir results
           { git rev-parse HEAD; git -C baseline rev-parse HEAD; lscpu; cc --version; } > results/environment.txt
       - name: Build both releases
