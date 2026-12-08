@@ -32,6 +32,8 @@
 #ifndef TESSELATOR_H
 #define TESSELATOR_H
 
+#include "../namespace.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

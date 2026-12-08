@@ -102,6 +102,10 @@ START(glyph, glyph_hash_key)
     GENERIC(int, bold)
     GENERIC(int, italic)
     GENERIC(unsigned, flags) // glyph decoration flags
+    GENERIC(unsigned, extend)
+    GENERIC(int32_t, deco_left)
+    GENERIC(int32_t, underline_right)
+    GENERIC(int32_t, strike_right)
 END(GlyphHashKey)
 
 // describes an outline drawing

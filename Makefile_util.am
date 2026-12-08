@@ -12,11 +12,14 @@ if ENABLE_TEST
 noinst_PROGRAMS += test/test
 check_PROGRAMS += test/scroll_unit test/scroll_render_unit
 check_PROGRAMS += test/clip_transform_unit
+check_PROGRAMS += test/modern_drawing_unit
 check_PROGRAMS += test/rgba_registry_unit
 TESTS += test/scroll_unit$(EXEEXT) test/scroll_render_unit$(EXEEXT) test/clip_transform_unit$(EXEEXT)
 TESTS += test/rgba_registry_unit$(EXEEXT)
+TESTS += test/modern_drawing_unit$(EXEEXT)
 AM_TESTS_ENVIRONMENT += SCROLL_TEST_FONT='$(abs_srcdir)/compare/test/font1.ttf'; export SCROLL_TEST_FONT;
 AM_TESTS_ENVIRONMENT += CLIP_TRANSFORM_TEST_FONT='$(abs_srcdir)/compare/test/font1.ttf'; export CLIP_TRANSFORM_TEST_FONT;
+AM_TESTS_ENVIRONMENT += MODERN_DRAWING_FONT_DIR='$(abs_srcdir)/test/fonts'; export MODERN_DRAWING_FONT_DIR;
 endif
 
 test_rgba_registry_unit_SOURCES = test/rgba_registry_selftest.c
@@ -26,6 +29,9 @@ test_rgba_registry_unit_LDFLAGS = $(AM_LDFLAGS) -static
 test_clip_transform_unit_SOURCES = test/clip_transform_selftest.c
 test_clip_transform_unit_LDADD = libass/libass_internal.la
 test_clip_transform_unit_LDFLAGS = $(AM_LDFLAGS) -static
+test_modern_drawing_unit_SOURCES = test/modern_drawing_selftest.c
+test_modern_drawing_unit_LDADD = libass/libass_internal.la
+test_modern_drawing_unit_LDFLAGS = $(AM_LDFLAGS) -static
 test_scroll_unit_SOURCES = test/scroll_selftest.c
 test_scroll_unit_LDADD = libass/libass_internal.la
 test_scroll_unit_LDFLAGS = $(AM_LDFLAGS) -static

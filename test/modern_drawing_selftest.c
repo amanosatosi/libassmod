@@ -323,13 +323,25 @@ int main(int argc, char **argv)
 {
     test_name = "font and renderer initialization";
     bool legacy = argc == 5 && !strcmp(argv[4], "--legacy");
-    CHECK(argc == 4 || legacy);
+    CHECK(argc == 1 || argc == 4 || legacy);
     Context ctx = {0};
     ctx.library = ass_library_init();
     CHECK(ctx.library);
     ass_set_message_cb(ctx.library, quiet, NULL);
-    for (int i = 1; i < 4; i++)
-        add_font(ctx.library, argv[i]);
+    const char *fonts[3] = {
+        "decoration-primary-b.ttf", "NotoSansMyanmar-Regular.ttf", "native-vertical-furi.ttf"
+    };
+    const char *dir = getenv("MODERN_DRAWING_FONT_DIR");
+    for (int i = 0; i < 3; i++) {
+        if (argc != 1) {
+            add_font(ctx.library, argv[i + 1]);
+        } else {
+            char path[4096];
+            int n = snprintf(path, sizeof(path), "%s/%s", dir ? dir : "test/fonts", fonts[i]);
+            CHECK(n > 0 && n < (int) sizeof(path));
+            add_font(ctx.library, path);
+        }
+    }
     ctx.renderer = ass_renderer_init(ctx.library);
     CHECK(ctx.renderer);
     ass_set_fonts(ctx.renderer, NULL, "Deco Primary B", ASS_FONTPROVIDER_NONE, NULL, 1);

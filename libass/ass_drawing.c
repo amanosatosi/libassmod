@@ -933,6 +933,41 @@ static void path_bounds(const ASS_Outline *outline, ASS_Rect *bounds)
         *bounds = (ASS_Rect) {0};
 }
 
+static bool path_is_single_contour(const ASS_Outline *outline)
+{
+    for (size_t i = 1; i < outline->n_segments; i++)
+        if (outline->segments[i - 1] & OUTLINE_CONTOUR_END)
+            return false;
+    return true;
+}
+
+static bool outline_rectangle(const ASS_Outline *outline, ASS_Rect *bounds)
+{
+    if (outline->n_points != 4 || outline->n_segments != 4 ||
+            !path_is_single_contour(outline))
+        return false;
+    const ASS_Vector *p = outline->points;
+    for (int i = 0; i < 4; i++) {
+        ASS_Vector a = p[i], b = p[(i + 1) % 4];
+        if ((a.x == b.x) == (a.y == b.y))
+            return false;
+    }
+    if ((p[0].x == p[1].x) == (p[1].x == p[2].x) ||
+            p[0].x == p[2].x || p[0].y == p[2].y)
+        return false;
+    *bounds = (ASS_Rect) {
+        FFMIN(p[0].x, p[2].x), FFMIN(p[0].y, p[2].y),
+        FFMAX(p[0].x, p[2].x), FFMAX(p[0].y, p[2].y),
+    };
+    return true;
+}
+
+static void take_path_outline(ASS_Outline *dst, ASS_Outline *src)
+{
+    *dst = *src;
+    ass_outline_clear(src);
+}
+
 bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
                                 const char *text, ASS_DrawingMode mode)
 {
@@ -943,19 +978,33 @@ bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
     ASS_Outline *add = &path.outline[PATH_ADD];
     ASS_Outline *sub = &path.outline[mode == DRAWING_KNOCKOUT ? PATH_KNOCKOUT : PATH_HOLE];
     ass_outline_clear(outline);
-    if (ok && sub->n_segments && (mode == DRAWING_KNOCKOUT || add->n_segments)) {
+    ASS_Rect outer, inner;
+    if (!ok) {
+        // Discard all partial outlines below.
+    } else if (mode == DRAWING_KNOCKOUT && path_is_single_contour(sub)) {
+        // Nonzero rasterization already normalizes the winding of a single
+        // knockout contour. Keep its curves and exact subpixel geometry.
+        take_path_outline(outline, sub);
+    } else if (mode != DRAWING_KNOCKOUT && (!sub->n_segments || !add->n_segments)) {
+        take_path_outline(outline, add);
+    } else if (mode == DRAWING_MODERN && outline_rectangle(add, &outer) &&
+            outline_rectangle(sub, &inner) &&
+            outer.x_min < inner.x_min && outer.y_min < inner.y_min &&
+            outer.x_max > inner.x_max && outer.y_max > inner.y_max) {
+        // An entirely enclosed rectangle has no intersections to resolve.
+        ok = ass_outline_alloc(outline, 8, 8);
+        if (ok) {
+            ass_outline_add_rect(outline, outer.x_min, outer.y_min, outer.x_max, outer.y_max);
+            ass_outline_add_rect(outline, inner.x_min, inner.y_max, inner.x_max, inner.y_min);
+        }
+    } else {
         TessWorkspace *work = calloc(1, sizeof(*work));
+        ok = work && drawing_boolean(work, outline, mode == DRAWING_KNOCKOUT ? NULL : add, sub);
         if (work) {
-            ok = drawing_boolean(work, outline, mode == DRAWING_KNOCKOUT ? NULL : add, sub);
             while (work->blocks)
                 path_tess_free(work, work->blocks + 1);
             free(work);
-        } else {
-            ok = false;
         }
-    } else if (ok && mode != DRAWING_KNOCKOUT) {
-        *outline = *add;
-        ass_outline_clear(add);
     }
     for (int i = 0; i < PATH_OPERATIONS; i++)
         ass_outline_free(&path.outline[i]);

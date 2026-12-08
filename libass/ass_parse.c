@@ -7330,11 +7330,15 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             column_default(COLUMN_STYLE_SHADOW_X | COLUMN_STYLE_SHADOW_Y);
         } else if (tag("ule") || tag("sle")) {
             unsigned flag = p[-3] == 'u' ? DECO_UNDERLINE : DECO_STRIKETHROUGH;
-            if (nargs && argtoi32(*args) == 1) {
-                state->decoration_extension |= flag;
-                state->has_decoration_extension = true;
-            } else
-                state->decoration_extension &= ~flag;
+            int32_t value;
+            if (nargs == 1 && parse_int32_arg_strict(*args, &value)) {
+                if (value == 1) {
+                    state->decoration_extension |= flag;
+                    state->has_decoration_extension = true;
+                } else if (value == 0) {
+                    state->decoration_extension &= ~flag;
+                }
+            }
         } else if (tag("s")) {
             int32_t val = argtoi32(*args);
             if (!nargs || !(val == 0 || val == 1))
@@ -7354,8 +7358,8 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                 state->flags &= ~DECO_UNDERLINE;
             column_default(COLUMN_STYLE_UNDERLINE);
         } else if (tag("draw")) {
-            if (!nested && nargs) {
-                int32_t val = argtoi32(*args);
+            int32_t val;
+            if (!nested && nargs == 1 && parse_int32_arg_strict(*args, &val)) {
                 if (val == 1 && !state->drawing_group) {
                     state->drawing_group = ++state->next_drawing_group;
                     state->drawing_tail = NULL;

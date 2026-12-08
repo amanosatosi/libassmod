@@ -764,8 +764,10 @@ void ass_font_clear(ASS_Font *font)
 /**
  * \brief Convert glyph into ASS_Outline according to decoration flags
  **/
-bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
-                           FT_Face face, FT_Face decoration_face, unsigned flags)
+bool ass_get_extended_glyph_outline(ASS_Outline *outline, int32_t *advance,
+                                    FT_Face face, FT_Face decoration_face, unsigned flags,
+                                    unsigned extend, int32_t left,
+                                    int32_t underline_right, int32_t strike_right)
 {
     int32_t y_scale = face->size->metrics.y_scale;
     int32_t adv = face->glyph->advance.x;
@@ -775,6 +777,7 @@ bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
 
     int n_lines = 0;
     int32_t line_y[2][2];
+    unsigned line_type[2];
     // GDI/VSFilter decorations belong to the selected ASS font, not to a face
     // linked for a missing glyph. Use that face's own size scale as well as its
     // metrics: fallback faces can have different units and cell heights.
@@ -786,6 +789,7 @@ bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
             int64_t size = ((int64_t) ps->underlineThickness * decoration_scale + 0x8000) >> 16;
             pos = -pos - (size >> 1);
             if (pos >= -OUTLINE_MAX && pos + size <= OUTLINE_MAX) {
+                line_type[n_lines] = DECO_UNDERLINE;
                 line_y[n_lines][0] = pos;
                 line_y[n_lines][1] = pos + size;
                 n_lines++;
@@ -800,6 +804,7 @@ bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
             int64_t size = ((int64_t) os2->yStrikeoutSize     * decoration_scale + 0x8000) >> 16;
             pos = -pos - (size >> 1);
             if (pos >= -OUTLINE_MAX && pos + size <= OUTLINE_MAX) {
+                line_type[n_lines] = DECO_STRIKETHROUGH;
                 line_y[n_lines][0] = pos;
                 line_y[n_lines][1] = pos + size;
                 n_lines++;
@@ -843,11 +848,22 @@ bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
         return true;
     FT_Orientation dir = FT_Outline_Get_Orientation(source);
     int iy = (dir == FT_ORIENTATION_TRUETYPE ? 0 : 1);
-    for (int i = 0; i < n_lines; i++)
-        ass_outline_add_rect(outline, 0, line_y[i][iy], adv, line_y[i][iy ^ 1]);
+    for (int i = 0; i < n_lines; i++) {
+        bool extended = line_type[i] & extend;
+        int32_t right = line_type[i] == DECO_UNDERLINE ? underline_right : strike_right;
+        ass_outline_add_rect(outline, extended ? left : 0, line_y[i][iy],
+                             extended ? FFMAX(adv, right) : adv, line_y[i][iy ^ 1]);
+    }
     return true;
 
 fail:
     ass_outline_free(outline);
     return false;
+}
+
+bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
+                           FT_Face face, FT_Face decoration_face, unsigned flags)
+{
+    return ass_get_extended_glyph_outline(outline, advance, face, decoration_face,
+                                          flags, 0, 0, 0, 0);
 }

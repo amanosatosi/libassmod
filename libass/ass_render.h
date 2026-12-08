@@ -551,7 +551,7 @@ typedef struct glyph_info {
     int decoration_flags;
     bool has_custom_decoration;
     uint8_t decoration_extension;
-    int32_t decoration_pad_left, decoration_pad_right;
+    int32_t decoration_pad_left, decoration_pad_right[2];
     uint32_t decoration_c[4];
     int fade;
     FadeColorState fade_color;

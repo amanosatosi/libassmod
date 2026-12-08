@@ -29,7 +29,7 @@ libass_libass_internal_la_SOURCES = \
     libass/ass_myanmar.h libass/ass_myanmar.c \
     libass/ass_outline.h libass/ass_outline.c \
     libass/ass_drawing.h libass/ass_drawing.c \
-    libass/tess/Include/tesselator.h \
+    libass/tess/Include/tesselator.h libass/tess/namespace.h \
     libass/tess/Source/bucketalloc.c libass/tess/Source/bucketalloc.h \
     libass/tess/Source/dict.c libass/tess/Source/dict.h \
     libass/tess/Source/geom.c libass/tess/Source/geom.h \

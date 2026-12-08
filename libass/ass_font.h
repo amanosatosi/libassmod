@@ -70,6 +70,11 @@ void ass_font_clear(ASS_Font *font);
 bool ass_get_glyph_outline(ASS_Outline *outline, int32_t *advance,
                            FT_Face face, FT_Face decoration_face, unsigned flags);
 
+bool ass_get_extended_glyph_outline(ASS_Outline *outline, int32_t *advance,
+                                    FT_Face face, FT_Face decoration_face, unsigned flags,
+                                    unsigned extend, int32_t left,
+                                    int32_t underline_right, int32_t strike_right);
+
 FT_Face ass_face_open(ASS_Library *lib, FT_Library ftlib, const char *path,
                       const char *postscript_name, int index);
 FT_Face ass_face_stream(ASS_Library *lib, FT_Library ftlib, const char *name,

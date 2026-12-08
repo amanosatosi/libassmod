@@ -4737,6 +4737,33 @@ static void free_render_context(RenderContext *state)
  * If they can't be found, gets a glyph from font face, generates outline,
  * and add them to cache.
  */
+static OutlineHashValue *lookup_font_outline(ASS_Renderer *priv, const GlyphInfo *info)
+{
+    OutlineHashKey key = {
+        .type = OUTLINE_GLYPH,
+        .u.glyph = {
+            .font = info->font, .size = info->font_size,
+            .face_index = info->face_index, .glyph_index = info->glyph_index,
+            .bold = info->bold, .italic = info->italic, .flags = info->flags,
+        },
+    };
+    if ((info->decoration_pad_left || info->decoration_pad_right[0] ||
+            info->decoration_pad_right[1]) && info->scale_x > 0) {
+        double left = info->decoration_pad_left / info->scale_x;
+        double underline = info->decoration_pad_right[0] / info->scale_x;
+        double strike = info->decoration_pad_right[1] / info->scale_x;
+        if (fabs(left) <= OUTLINE_MAX && underline <= OUTLINE_MAX && strike <= OUTLINE_MAX) {
+            key.u.glyph.extend = info->decoration_extension & info->flags;
+            if (key.u.glyph.extend) {
+                key.u.glyph.deco_left = ass_lrint(left);
+                key.u.glyph.underline_right = ass_lrint(underline);
+                key.u.glyph.strike_right = ass_lrint(strike);
+            }
+        }
+    }
+    return ass_cache_get(priv->cache.outline_cache, &key, priv);
+}
+
 static void
 get_outline_glyph(RenderContext *state, GlyphInfo *info)
 {
@@ -4767,17 +4794,7 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
         if (!info->drawing_group)
             offset.y = -asc * scale.y;
     } else {
-        key.type = OUTLINE_GLYPH;
-        GlyphHashKey *k = &key.u.glyph;
-        k->font = info->font;
-        k->size = info->font_size;
-        k->face_index = info->face_index;
-        k->glyph_index = info->glyph_index;
-        k->bold = info->bold;
-        k->italic = info->italic;
-        k->flags = info->flags;
-
-        val = ass_cache_get(priv->cache.outline_cache, &key, priv);
+        val = lookup_font_outline(priv, info);
         if (!val || !val->valid)
             return;
 
@@ -4840,9 +4857,9 @@ size_t ass_outline_construct(void *key, void *value, void *priv)
             if (!ass_font_get_glyph(k->font, k->face_index, k->glyph_index,
                                     render_priv->settings.hinting))
                 return 1;
-            if (!ass_get_glyph_outline(&v->outline[0], &v->advance,
-                                       face, decoration_face,
-                                       k->flags))
+            if (!ass_get_extended_glyph_outline(&v->outline[0], &v->advance,
+                    face, decoration_face, k->flags, k->extend, k->deco_left,
+                    k->underline_right, k->strike_right))
                 return 1;
             ass_font_get_asc_desc(k->font, k->face_index,
                                   &v->asc, &v->desc);
@@ -10740,6 +10757,19 @@ static void move_decoration_distort_bitmaps(CompositeHashValue *owned,
     deco->has_distort_bitmap = false;
 }
 
+static void extend_decoration_to(GlyphInfo *info, int32_t x, unsigned flags)
+{
+    if (!flags || !info->outline)
+        return;
+    int32_t offset = clamp_i64_to_i32((int64_t) x - info->pos.x);
+    if (offset <= info->outline->advance * info->scale_x)
+        return;
+    if (flags & DECO_UNDERLINE)
+        info->decoration_pad_right[0] = offset;
+    if (flags & DECO_STRIKETHROUGH)
+        info->decoration_pad_right[1] = offset;
+}
+
 /* Use visual positions, including column shifts. An undecorated edge glyph
  * blocks extension on its side even if there is a decorated run inside. */
 static void measure_decoration_extensions(RenderContext *state)
@@ -10755,16 +10785,19 @@ static void measure_decoration_extensions(RenderContext *state)
         line->decoration_min = INT_MAX;
         line->decoration_max = INT_MIN;
     }
+    FriBidiStrIndex *visual = ass_shaper_get_reorder_map(state->shaper);
+    GlyphInfo *previous = NULL;
     for (int i = 0; i < text->length; i++) {
-        GlyphInfo *root = text->glyphs + i;
+        GlyphInfo *root = text->glyphs + visual[i];
         if (root->skip || root->symbol == '\n' || !root->symbol)
             continue;
         LineInfo *line = text->lines + root->line;
         for (GlyphInfo *info = root; info; info = info->next) {
-            if (info->advance.x <= 0 && info != root)
+            if (info->advance.x <= 0 && !info->drawing_group)
                 continue;
             int32_t x = info->pos.x;
-            int32_t end = clamp_i64_to_i32((int64_t) x + info->advance.x);
+            int32_t advance = info->drawing_group ? info->cluster_advance.x : info->advance.x;
+            int32_t end = clamp_i64_to_i32((int64_t) x + advance);
             if (x < line->decoration_min) {
                 line->decoration_min = x;
                 line->decoration_left = info;
@@ -10773,7 +10806,13 @@ static void measure_decoration_extensions(RenderContext *state)
                 line->decoration_max = end;
                 line->decoration_right = info;
             }
+            if (previous && previous->line == info->line)
+                extend_decoration_to(previous, x,
+                    previous->decoration_extension & info->decoration_extension);
+            previous = info;
         }
+        line->decoration_max = FFMAX(line->decoration_max,
+            clamp_i64_to_i32((int64_t) root->pos.x - root->offset.x + root->cluster_advance.x));
         left = FFMIN(left, line->decoration_min);
         right = FFMAX(right, line->decoration_max);
     }
@@ -10784,37 +10823,42 @@ static void measure_decoration_extensions(RenderContext *state)
         if (first && first->decoration_extension && left < line->decoration_min)
             first->decoration_pad_left = clamp_i64_to_i32(
                 (int64_t) left - first->pos.x);
-        if (last && last->decoration_extension && right > line->decoration_max)
-            last->decoration_pad_right = clamp_i64_to_i32(
-                (int64_t) right - last->pos.x);
+        if (last && last->decoration_extension)
+            extend_decoration_to(last, right, last->decoration_extension);
     }
+    /* Keep the original measured bbox and advance. Replacing the paint
+     * outline before transforms lets the stroker see a continuous band. */
+    for (int i = 0; i < text->length; i++)
+        for (GlyphInfo *info = text->glyphs + i; info; info = info->next) {
+            if (info->has_custom_decoration || !info->outline ||
+                    (!info->decoration_pad_left && !info->decoration_pad_right[0] &&
+                     !info->decoration_pad_right[1]))
+                continue;
+            OutlineHashValue *outline = lookup_font_outline(state->renderer, info);
+            if (outline && outline->valid)
+                info->outline = outline;
+        }
 }
 
 static bool append_decoration_bitmap_info(RenderContext *state,
                                           GlyphInfo *info,
-                                          int extend_side,
                                           unsigned *nb_bitmaps,
                                           CombinedBitmapInfo **combined_info)
 {
     TextInfo *text_info = &state->text_info;
     GlyphInfo deco = *info;
     deco.next = NULL;
-    deco.flags = (extend_side ? info->decoration_extension |
-                             (info->flags & DECO_ROTATE) :
-                             info->decoration_flags) | DECO_ONLY;
-    if (info->has_custom_decoration)
-        memcpy(deco.c, info->decoration_c, sizeof(deco.c));
+    deco.flags = info->decoration_flags | DECO_ONLY;
+    memcpy(deco.c, info->decoration_c, sizeof(deco.c));
     MangetsuGradientLayer decoration_gradient =
         deco.mangetsu_gradient.layer[4];
     MangetsuGradientLayer decoration_alpha_gradient =
         deco.mangetsu_gradient.alpha[4];
-    if (info->has_custom_decoration) {
-        ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
-        if (decoration_gradient.active)
-            deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
-        if (decoration_alpha_gradient.active)
-            deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
-    }
+    ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
+    if (decoration_gradient.active)
+        deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
+    if (decoration_alpha_gradient.active)
+        deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
     deco.outline = NULL;
     deco.distorted_outline = NULL;
     deco.has_distort_bitmap = false;
@@ -10826,20 +10870,6 @@ static bool append_decoration_bitmap_info(RenderContext *state,
     get_outline_glyph(state, &deco);
     if (!deco.outline)
         return true;
-    if (extend_side) {
-        int32_t width = deco.outline->advance;
-        if (width <= 0 || !deco.outline->outline[0].n_segments)
-            return true;
-        double start = extend_side < 0 ? info->decoration_pad_left :
-            width * deco.transform.scale.x;
-        double end = extend_side < 0 ? 0.0 : info->decoration_pad_right;
-        if (end <= start)
-            return true;
-        deco.transform.offset.x = start;
-        deco.transform.scale.x = (end - start) / width;
-        if (deco.border_style == 3)
-            deco.border_style = 1;
-    }
 
     int flags = decoration_filter_flags(&deco);
     ASS_Vector pos, pos_o;
@@ -10975,17 +11005,9 @@ static void render_decoration_list_to_bitmaps(RenderContext *state,
 {
     for (int i = 0; i < length; i++) {
         for (GlyphInfo *info = glyphs + i; info; info = info->next) {
-            if (info->skip)
+            if (!info->has_custom_decoration || info->skip)
                 continue;
-            if (info->has_custom_decoration)
-                append_decoration_bitmap_info(state, info, 0, nb_bitmaps,
-                                              combined_info);
-            if (info->decoration_pad_left)
-                append_decoration_bitmap_info(state, info, -1, nb_bitmaps,
-                                              combined_info);
-            if (info->decoration_pad_right)
-                append_decoration_bitmap_info(state, info, 1, nb_bitmaps,
-                                              combined_info);
+            append_decoration_bitmap_info(state, info, nb_bitmaps, combined_info);
         }
     }
 }
