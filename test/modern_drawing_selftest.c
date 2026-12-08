@@ -380,16 +380,34 @@ static unsigned chroma_count(const uint8_t *frame, int channel)
     return count;
 }
 
+static int band_opacity(const uint8_t *frame, Ink bounds)
+{
+    int opacity = 0;
+    int center = (bounds.l + bounds.r) / 2;
+    if (bounds.r >= bounds.l)
+        for (int y = 0; y < H; y++)
+            opacity += pixel(frame, center, y)[3];
+    return opacity;
+}
+
 static void advanced_decorations(Context *ctx, bool rgba)
 {
     #define U "{\\an7\\pos(80,45)\\1a&HFF&\\u1\\ua&H00&"
     test_name = "custom bands: thickness, font metrics, offsets and rotation";
     render(ctx, U "\\ut4}AAAA", rgba, ctx->frame, -1);
     Ink thin = ink_bounds(ctx->frame);
+    if (thin.b - thin.t != 3)
+        fprintf(stderr, "4-unit band rows %d..%d, integrated center opacity %d/255\n",
+                thin.t, thin.b, band_opacity(ctx->frame, thin));
     VERIFY(thin.r > thin.l + 30 && thin.b - thin.t == 3);
+    VERIFY(abs(band_opacity(ctx->frame, thin) - 4 * 255) <= 16);
     render(ctx, U "\\ut8\\uy5}AAAA", rgba, ctx->frame, -1);
     Ink thick = ink_bounds(ctx->frame);
+    if (thick.b - thick.t != 7)
+        fprintf(stderr, "8-unit band rows %d..%d, integrated center opacity %d/255\n",
+                thick.t, thick.b, band_opacity(ctx->frame, thick));
     VERIFY(thick.b - thick.t == 7);
+    VERIFY(abs(band_opacity(ctx->frame, thick) - 8 * 255) <= 16);
     VERIFY(abs((thick.b + thick.t) - (thin.b + thin.t) - 10) <= 2);
     render(ctx, U "\\ut50%}AAAA", rgba, ctx->frame, -1);
     Ink relative = ink_bounds(ctx->frame);
@@ -401,7 +419,7 @@ static void advanced_decorations(Context *ctx, bool rgba)
     VERIFY(another.r > another.l && another.t != relative.t && another.b - another.t != twice.b - twice.t);
     compare(ctx, U "\\ut(2+2)\\uy(-2)\\fscx125\\frz15}AAAA",
                  U "\\ut4\\uy-2\\fscx125\\frz15}AAAA", rgba);
-    compare(ctx, U "\\ut4\\uy(1/0)\\ut(inf)\\upad(1e50,-2)\\urnd-3}AAAA",
+    compare(ctx, U "\\ut4\\uy(1/0)\\ut(inf)\\upad(1e50,-2)\\upad(,10)\\urnd-3}AAAA",
                  U "\\ut4}AAAA", rgba);
 
     test_name = "custom bands: asymmetric padding, caps, gaps and common bounds";
@@ -431,6 +449,10 @@ static void advanced_decorations(Context *ctx, bool rgba)
     render(ctx, U "\\ut5\\uc&HFFFFFF&\\ubord3\\ubc&HFF0000&"
         "\\s1\\st5\\sc&H0000FF&\\sa&H00&\\sbord0}AAAA", rgba, ctx->frame, -1);
     VERIFY(chroma_count(ctx->frame, 0) > 100 && chroma_count(ctx->frame, 2) > 100);
+    render(ctx, U "\\ut5\\uc&HFFFFFF&\\ubord3\\ubc&HFF0000&\\uba&HFF&"
+        "\\s1\\st5\\sc&H0000FF&\\sa&HFF&\\sbord0}AAAA", rgba, ctx->frame, -1);
+    VERIFY(chroma_count(ctx->frame, 0) == 0 && chroma_count(ctx->frame, 2) == 0);
+    compare(ctx, U "\\ut12\\usep0\\urnd5}AAAA", U "\\ut12\\usep1\\urnd5}AAAA", rgba);
     render(ctx, U "\\ut4\\uc&H0000FF&\\5c&HFF0000&\\5a&HFF&}AAAA", rgba, ctx->frame, -1);
     VERIFY(chroma_count(ctx->frame, 0) > 100 && chroma_count(ctx->frame, 2) == 0);
     render(ctx, "{\\an7\\pos(80,45)\\s1\\st18\\sc&H0000FF&\\slayer1}AAAA",
@@ -444,6 +466,10 @@ static void advanced_decorations(Context *ctx, bool rgba)
     compare(ctx, "{\\an7\\pos(80,45)\\u1\\bord3\\usep0}AAAA",
                  "{\\an7\\pos(80,45)\\u1\\bord3}AAAA", rgba);
     if (rgba) {
+        const char *solid = U "\\ut6\\upad(5,8)\\urnd3\\uc&HFF0000&\\ubord2}AAAA";
+        render(ctx, solid, false, ctx->frame, -1);
+        render(ctx, solid, true, ctx->reference, -1);
+        VERIFY(!memcmp(ctx->frame, ctx->reference, W * H * 4));
         render(ctx, U "\\ut8\\ugrd(0,&H0000FF&,&HFF0000&)\\1grd(90,&H00FF00&,&H00FF00&)}AAAAAA",
                true, ctx->frame, -1);
         VERIFY(chroma_count(ctx->frame, 0) > 20 && chroma_count(ctx->frame, 2) > 20 &&

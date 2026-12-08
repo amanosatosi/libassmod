@@ -11273,7 +11273,7 @@ static void prepare_decoration_paint(GlyphInfo *g, const DecorationSpec *spec)
         g->c[0] = (g->c[0] & 0xFFFFFF00u) | alpha;
         ass_gradient_values_disable_alpha(&g->gradient.layer[0], alpha, 1);
         rich->alpha[0] = spec->fields & (1u << DEC_ALPHA) ?
-            (MangetsuGradientLayer) {0} : rich->alpha[4];
+            spec->alpha_transition : rich->alpha[4];
     }
     g->c[1] = g->c[0];
     g->gradient.layer[1] = g->gradient.layer[0];
@@ -11339,7 +11339,8 @@ static bool decoration_paint_equal(const GlyphInfo *a, const GlyphInfo *b, int k
     return (u == v || (u->fields == v->fields && u->layer == v->layer &&
              !memcmp(u->numbers, v->numbers, sizeof(u->numbers)) &&
              !memcmp(u->colors, v->colors, sizeof(u->colors)) &&
-             ass_mangetsu_gradient_layer_equal(&u->gradient, &v->gradient))) &&
+             ass_mangetsu_gradient_layer_equal(&u->gradient, &v->gradient) &&
+             ass_mangetsu_gradient_layer_equal(&u->alpha_transition, &v->alpha_transition))) &&
         a->shared_decoration_paint == b->shared_decoration_paint &&
         !memcmp(a->decoration_c, b->decoration_c, sizeof(a->decoration_c)) &&
         !memcmp(a->c, b->c, sizeof(a->c)) && a->fade == b->fade &&

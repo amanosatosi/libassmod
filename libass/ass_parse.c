@@ -5240,6 +5240,15 @@ static MangetsuGradientLayer decoration_inherited_gradient(RenderContext *state)
     return (MangetsuGradientLayer) {0};
 }
 
+static MangetsuGradientLayer decoration_inherited_alpha(RenderContext *state)
+{
+    if (state->mangetsu_gradient.alpha[4].active)
+        return state->mangetsu_gradient.alpha[4];
+    if (!state->decoration_alpha_set)
+        return state->mangetsu_gradient.alpha[0];
+    return (MangetsuGradientLayer) {0};
+}
+
 static bool apply_decoration_tag(RenderContext *state, int kind, int property,
                                   struct arg *args, int nargs,
                                   const char *name_end, char *tag_end,
@@ -5350,6 +5359,7 @@ static bool apply_decoration_tag(RenderContext *state, int kind, int property,
         return false;
     }
     uint32_t start = spec->fields & bit ? spec->colors[index] : inherit;
+    bool inherited = !(spec->fields & bit);
     spec->colors[index] = alpha ? mix_mangetsu_tag_alpha(start, target, pwr) :
         mix_mangetsu_tag_color(start, target, pwr);
     if (reset && pwr >= 1)
@@ -5359,13 +5369,28 @@ static bool apply_decoration_tag(RenderContext *state, int kind, int property,
     if (property == DEC_COLOR) {
         if (reset && pwr >= 1) {
             spec->gradient = base->gradient;
-        } else if (pwr >= 1 || !spec->gradient.active) {
+        } else if (pwr >= 1) {
             ass_mangetsu_gradient_layer_reset(&spec->gradient);
         } else {
+            if (inherited && !spec->gradient.active)
+                spec->gradient = decoration_inherited_gradient(state);
             MangetsuGradientLayer flat = spec->gradient;
             for (int i = 0; i < flat.n_stops; i++)
                 flat.stops[i].color = target;
-            transform_mangetsu_gradient_layer(state, &spec->gradient, &flat, start, pwr, false);
+            if (flat.active)
+                transform_mangetsu_gradient_layer(state, &spec->gradient, &flat, start, pwr, false);
+        }
+    } else if (property == DEC_ALPHA) {
+        if (pwr >= 1) {
+            ass_mangetsu_gradient_layer_reset(&spec->alpha_transition);
+        } else {
+            if (inherited && !spec->alpha_transition.active)
+                spec->alpha_transition = decoration_inherited_alpha(state);
+            MangetsuGradientLayer flat = spec->alpha_transition;
+            for (int i = 0; i < flat.n_stops; i++)
+                flat.stops[i].color = target;
+            if (flat.active)
+                transform_mangetsu_gradient_layer(state, &spec->alpha_transition, &flat, start, pwr, true);
         }
     }
     return true;
@@ -5737,6 +5762,9 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                 bool grouped = !is_transition &&
                     ((first < end && *first == '(') ||
                      tag_name_matches(p, name_end, "furim"));
+                const char *decoration_value;
+                int decoration = decoration_tag(p, name_end, &decoration_value);
+                grouped |= decoration >= 0 && decoration != DEC_EXTEND;
                 if (is_transition || grouped) {
                     int depth = 1;
                     char *arg_start = q;

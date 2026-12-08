@@ -1,4 +1,4 @@
-name: Modern drawing verification and benchmarks
+name: Drawing and decoration verification and benchmarks
 on:
   workflow_dispatch:
   push:
@@ -12,6 +12,7 @@ on:
       - 'libass/ass_cache*'
       - 'libass/tess/**'
       - 'test/modern_drawing_*.c'
+      - 'samples/advanced-decorations.ass'
 permissions:
   contents: read
 concurrency:
@@ -50,7 +51,8 @@ jobs:
             cc -O2 -I"$src/libass" test/modern_drawing_selftest.c "$side-release/libass/libass.a" \
               $libs -lm -o "$side-release/pixels"
             cc -O2 -I"$src/libass" test/modern_drawing_bench.c "$side-release/libass/libass.a" \
-              $libs -lm -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$side-release/bench"
+              $libs $(pkg-config --cflags --libs libpng) -lm \
+              -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$side-release/bench"
           done
       - name: Compare legacy pixels and run new tests
         run: |
@@ -59,11 +61,18 @@ jobs:
           candidate-release/pixels "$@" --legacy > results/legacy-after.txt
           cmp results/legacy-before.txt results/legacy-after.txt
           candidate-release/pixels "$@"
+      - name: Render the decoration fixture
+        if: ${{ !cancelled() && steps.release-build.conclusion == 'success' }}
+        run: |
+          candidate-release/bench --preview samples/advanced-decorations.ass results/advanced-decorations-start.png 0
+          candidate-release/bench --preview samples/advanced-decorations.ass results/advanced-decorations-midpoint.png 1500
       - name: Benchmark warm, cold and interactive rendering
         if: ${{ !cancelled() && steps.release-build.conclusion == 'success' }}
         run: |
           font=test/fonts/decoration-primary-b.ttf
-          echo 'build,workload,cache,height,median_ms,fps,allocation_calls_per_frame,peak_rss_kib' > results/benchmark.csv
+          header='build,workload,cache,height,median_ms,fps,allocation_calls_per_frame,peak_rss_kib,p95_ms,p99_ms'
+          echo "$header" > results/benchmark.csv
+          echo "$header" > results/decoration-benchmark.csv
           for height in 1080 2160; do
             for cache in warm cold edit; do
               for work in legacy modern multicolor holes knockout curved-knockout curves multiborder-gradient decorations; do
@@ -71,9 +80,15 @@ jobs:
                   "$side-release/bench" "$font" "$work" "$height" "$cache" 31 "$side" >> results/benchmark.csv
                 done
               done
+              for work in plain-text vanilla-decorations extended-decorations independent-solid rounded-padding border-gradient dual-decorations animated-decorations multiline-stress; do
+                for side in baseline candidate; do
+                  "$side-release/bench" "$font" "$work" "$height" "$cache" 101 "$side" >> results/decoration-benchmark.csv
+                done
+              done
             done
           done
           cat results/benchmark.csv
+          cat results/decoration-benchmark.csv
       - uses: actions/upload-artifact@v4
         if: always()
         with:

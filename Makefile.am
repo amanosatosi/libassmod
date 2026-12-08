@@ -33,6 +33,7 @@ EXTRA_DIST += libass/tess/LICENSE.txt
 EXTRA_DIST += docs/modern-drawing.md docs/extended-decorations.md \
               test/modern_drawing_selftest.c test/modern_drawing_bench.c \
               samples/modern-drawing.ass samples/extended-decorations.ass
+EXTRA_DIST += samples/advanced-decorations.ass
 
 EXTRA_DIST += docs/native-scroll.md samples/scroll-lines.ass \
               test/scroll_selftest.c test/scroll_render_selftest.c

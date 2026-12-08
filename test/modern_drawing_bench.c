@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/resource.h>
+#include <png.h>
 
 #include "ass.h"
 
@@ -64,6 +65,29 @@ static const struct {
         "\\u1\\s1\\ule1\\sle1", "ACAAAAAACCAACAAA\\NAACAACCAAA\\NACCAA\\NACAACCCAACAAA"},
 };
 
+static const struct {
+    const char *name, *tags, *text;
+    int events;
+    bool animated;
+} decorations[] = {
+    {"plain-text", "", "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"vanilla-decorations", "\\u1\\s1", "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"extended-decorations", "\\ule1\\sle1\\u1\\s1", "AAAAAACCCA AACCCAACCC\\NAAAAAAACC\\NACAA", 1, false},
+    {"independent-solid", "\\ut5\\uc&H44AAFF&\\u1", "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"rounded-padding", "\\ut7\\upad(5,9)\\urnd4\\u1", "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"border-gradient", "\\ut6\\ubord3\\ubc&HFF6611&\\ugrd(40,&H2200FF&,&H22FF00&)\\u1",
+        "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"dual-decorations", "\\ut5\\uc&HFFFFFF&\\ubord2\\ubc&HFF1199&\\st6\\sc&H0000FF&\\sbord0\\u1\\s1",
+        "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, false},
+    {"animated-decorations", "\\ut4\\upad2\\urnd1\\ubord2\\uc&H44AAFF&"
+        "\\st4\\sc&H2233FF&\\t(0,1600,\\ut14\\upad(-4,20)\\urnd7\\uy8\\ublur1"
+        "\\ubord5\\ugrd(70,&H2200FF&,&H22FF00&)\\st8\\sy-6\\sc&HFF1199&)\\u1\\s1",
+        "AAAAAACCCA AACCCAACCC AAAAAAACC", 1, true},
+    {"multiline-stress", "\\ule1\\sle1\\ut5\\upad(10,20)\\urnd2.5\\ubord2\\ubc&HFFAA22&"
+        "\\st150%\\ugrd(25,&HFF5511&,&H11CC66&)\\u1\\s1",
+        "AACCA ACCCAAC\\NAA CC\\NAAAAACCCAC AC\\NAC AAAC\\NAAAAA ACCA", 8, false},
+};
+
 static void quiet(int level, const char *fmt, va_list args, void *data)
 {
     (void) level; (void) fmt; (void) args; (void) data;
@@ -86,7 +110,7 @@ static void add_font(ASS_Library *lib, const char *path)
 }
 
 static ASS_Track *make_track(ASS_Library *lib, const char *tags, const char *drawing,
-                            int edit)
+                            int edit, int events)
 {
     char script[8192];
     const char *header =
@@ -108,13 +132,21 @@ static ASS_Track *make_track(ASS_Library *lib, const char *tags, const char *dra
             exit(2);
         drawing = edited;
     }
-    int n = snprintf(script, sizeof(script), "%s"
-        "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,"
-        "{\\an7\\pos(30,40)%s%s}%s\n", header, tags,
-        !draw_edit && edit % 2 ? "\\fscx101" : "", drawing);
-    if (n <= 0 || n >= (int) sizeof(script))
-        exit(2);
-    ASS_Track *track = ass_read_memory(lib, script, n, NULL);
+    size_t used = strlen(header);
+    memcpy(script, header, used);
+    static const char *const edits[] = {"", " A", " AC", " ACA", " ACAA", " AACAA", " AACACA"};
+    const char *extension = !draw_edit && edit > 0 ? edits[edit % 7] : "";
+    for (int event = 0; event < events; event++) {
+        int n = snprintf(script + used, sizeof(script) - used,
+            "Dialogue: %d,0:00:00.00,0:00:05.00,Default,,0,0,0,,"
+            "{\\an7\\pos(%d,%d)%s%s}%s%s\n", event, 30 + (event % 2) * 270,
+            40 + event / 2 * 48, tags, !draw_edit && edit % 2 ? "\\fscx101" : "",
+            drawing, extension);
+        if (n <= 0 || (size_t) n >= sizeof(script) - used)
+            exit(2);
+        used += n;
+    }
+    ASS_Track *track = ass_read_memory(lib, script, used, NULL);
     if (!track || !track->n_events)
         exit(2);
     return track;
@@ -133,22 +165,75 @@ static int compare_double(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+static int preview(char *script, char *output, long long time)
+{
+    enum { WIDTH = 960, HEIGHT = 540 };
+    int result = 1;
+    ASS_Library *lib = ass_library_init();
+    if (!lib)
+        return result;
+    ASS_Renderer *renderer = ass_renderer_init(lib);
+    ASS_Track *track = ass_read_file(lib, script, NULL);
+    uint8_t *pixels = malloc(WIDTH * HEIGHT * 4);
+    if (renderer && track && pixels) {
+        ass_set_frame_size(renderer, WIDTH, HEIGHT);
+        ass_set_storage_size(renderer, WIDTH, HEIGHT);
+        ass_set_fonts(renderer, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
+        for (size_t i = 0; i < WIDTH * HEIGHT * 4; i += 4)
+            memcpy(pixels + i, (uint8_t[]) {35, 28, 22, 255}, 4);
+        ASS_ImageRGBA *images = ass_render_frame_rgba(renderer, track, time, NULL);
+        png_image image = {
+            .version = PNG_IMAGE_VERSION, .width = WIDTH, .height = HEIGHT,
+            .format = PNG_FORMAT_BGRA,
+        };
+        if (images && !ass_composite_images_bgra(images, pixels, WIDTH, HEIGHT, WIDTH * 4))
+            result = !png_image_write_to_file(&image, output, 0, pixels, WIDTH * 4, NULL);
+        png_image_free(&image);
+        ass_free_images_rgba(images);
+    }
+    free(pixels);
+    if (track)
+        ass_free_track(track);
+    if (renderer)
+        ass_renderer_done(renderer);
+    ass_library_done(lib);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "--preview"))
+        return preview(argv[2], argv[3], strtoll(argv[4], NULL, 10));
     if (argc != 7)
         return 2;
     int height = atoi(argv[3]), frames = atoi(argv[5]);
     if ((height != 1080 && height != 2160) || frames <= 0 || frames > 1000)
         return 2;
+    const char *tags = NULL, *text = NULL;
+    int events = 1;
+    bool animated = false;
+    int modern = !strcmp(argv[6], "candidate");
     size_t workload = 0;
     while (workload < sizeof(workloads) / sizeof(*workloads) &&
             strcmp(argv[2], workloads[workload].name))
         workload++;
-    if (workload == sizeof(workloads) / sizeof(*workloads))
+    if (workload < sizeof(workloads) / sizeof(*workloads)) {
+        tags = modern ? workloads[workload].new_tags : workloads[workload].old_tags;
+        text = modern ? workloads[workload].new_text : workloads[workload].old_text;
+    }
+    for (size_t i = 0; i < sizeof(decorations) / sizeof(*decorations); i++) {
+        if (strcmp(argv[2], decorations[i].name))
+            continue;
+        tags = decorations[i].tags;
+        text = decorations[i].text;
+        events = decorations[i].events;
+        animated = decorations[i].animated;
+        break;
+    }
+    if (!tags)
         return 2;
     int width = height * 16 / 9;
     int cold = !strcmp(argv[4], "cold"), edit = !strcmp(argv[4], "edit");
-    int modern = !strcmp(argv[6], "candidate");
     ASS_Library *lib = ass_library_init();
     if (!lib)
         return 2;
@@ -160,9 +245,7 @@ int main(int argc, char **argv)
     ass_set_frame_size(renderer, width, height);
     ass_set_storage_size(renderer, width, height);
     ass_set_fonts(renderer, NULL, "Deco Primary B", ASS_FONTPROVIDER_NONE, NULL, 1);
-    const char *tags = modern ? workloads[workload].new_tags : workloads[workload].old_tags;
-    const char *text = modern ? workloads[workload].new_text : workloads[workload].old_text;
-    ASS_Track *track = make_track(lib, tags, text, 0);
+    ASS_Track *track = make_track(lib, tags, text, 0, events);
     double samples[1000];
     for (int i = -3; i < frames; i++) {
         if (cold) {
@@ -171,11 +254,12 @@ int main(int argc, char **argv)
         }
         if (edit) {
             ass_free_track(track);
-            track = make_track(lib, tags, text, i + 4);
+            track = make_track(lib, tags, text, i + 4, events);
         }
         measure = i >= 0;
         double start = milliseconds();
-        ASS_ImageRGBA *images = ass_render_frame_rgba(renderer, track, 30, NULL);
+        long long now = animated && i >= 0 ? (i * 13) % 1600 : 30;
+        ASS_ImageRGBA *images = ass_render_frame_rgba(renderer, track, now, NULL);
         double elapsed = milliseconds() - start;
         measure = 0;
         if (!images)
@@ -189,8 +273,9 @@ int main(int argc, char **argv)
     struct rusage info;
     if (getrusage(RUSAGE_SELF, &info))
         return 2;
-    printf("%s,%s,%s,%d,%.4f,%.1f,%.2f,%ld\n", argv[6], argv[2], argv[4], height,
-           median, 1000 / median, allocations / (double) frames, info.ru_maxrss);
+    printf("%s,%s,%s,%d,%.4f,%.1f,%.2f,%ld,%.4f,%.4f\n", argv[6], argv[2], argv[4],
+           height, median, 1000 / median, allocations / (double) frames, info.ru_maxrss,
+           samples[(frames * 95 + 99) / 100 - 1], samples[(frames * 99 + 99) / 100 - 1]);
     ass_free_track(track);
     ass_renderer_done(renderer);
     ass_library_done(lib);

@@ -481,7 +481,7 @@ typedef struct {
     unsigned fields;
     DecorationNumber numbers[DEC_NUMBERS];
     uint32_t colors[4];
-    MangetsuGradientLayer gradient;
+    MangetsuGradientLayer gradient, alpha_transition;
     uint8_t layer;
     bool separate;
 } DecorationSpec;

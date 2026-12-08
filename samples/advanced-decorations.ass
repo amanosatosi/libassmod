@@ -1,0 +1,18 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,DejaVu Sans,27,&H00F5F5F5,&H00FFFFFF,&H00201814,&H7F000000,0,0,0,0,100,100,0,0,1,0,0,7,20,20,20,1
+Style: Form,DejaVu Sans,21,&H00F5F5F5,&H00FFFFFF,&H00201814,&H7F000000,0,0,1,0,100,100,0,0,1,0,0,7,20,20,20,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+Comment: 0,0:00:00.00,0:00:00.00,Form,,0,0,0,mangetsu-style,{\ule1\ut3\uy3\upad(4,12)\urnd1.5\ugrd(0,&HFFCC77&,&H77FFD7&)}
+Dialogue: 0,0:00:00.00,0:00:06.00,Default,,0,0,0,,{\pos(35,24)\u1\ut6\uy3\upad(8,16)\urnd3\uc&HFFFFFF&\ubord2\ubc&HFF842D&\s1\st4\sc&H6A6AFF&\sbord0}Independent borders and layers
+Dialogue: 0,0:00:00.00,0:00:06.00,Form,,0,0,0,,{\pos(45,85)\col1}Name|Alexandria\NOccupation|Archivist\NLevel|24
+Dialogue: 0,0:00:00.00,0:00:06.00,Default,,0,0,0,,{\pos(45,196)\u1\ut7\uy4\urnd3.5\upad(7,10)\uc&HCCAAFF&}Two colors {\uc&H77FFE8&}in one band{\u0} with a gap {\u1}here
+Dialogue: 0,0:00:00.00,0:00:06.00,Default,,0,0,0,,{\pos(50,258)\frz-4\clip(35,235,595,340)\u1\ut3\urnd1.5\upad6\uc&HAA55FF&\ulayer1\t(0,3000,\ut11\uy7\urnd5.5\upad(12,26)\ugrd(20,&HBBFF77&,&HFF8877&)\ubord2\ubc&HFFFFFF&)}Animated decoration

@@ -47,6 +47,7 @@ The supported set contains typed event-layout defaults and persistent, pointer-f
 | `\box`, `\boxp`, `\boxpx`, `\boxpy`, `\boxr` | Box mode, padding and corner radius |
 | `\bbs`, `\bbc`, `\bba` | First box-border layer size, flat color and alpha |
 | `\1bbs`…`\10bbs`, `\Nbbc`, `\Nbba` | Box-border layer defaults, N=1…10 |
+| `\ule`, `\sle` and all advanced decoration tags | Independent underline and strikethrough geometry, paint, separation and layer defaults. See [the tag reference](extended-decorations.md). |
 
 ### Furigana margin metadata
 
