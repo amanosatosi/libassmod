@@ -220,6 +220,9 @@ static void drawings(Context *ctx, bool rgba)
     render(ctx, START "}m 0 0 a 70 45 30 1 0 100 0 l 100 90 0 90" END, rgba, ctx->frame, -1);
     render(ctx, START "}m 0 0 a 70 45 30 1 1 100 0 l 100 90 0 90" END, rgba, ctx->reference, -1);
     VERIFY(memcmp(ctx->frame, ctx->reference, W * H * 4));
+    render(ctx, START "\\clip(m 60 85 a 60 35 0 0 1 180 85 l 180 115 60 115)}"
+        RECT END, rgba, ctx->frame, -1);
+    VERIFY(pixel(ctx->frame, 120, 72)[3] == 255 && !pixel(ctx->frame, 62, 60)[3]);
 
     test_name = "winding-independent overlapping and exterior holes";
     compare(ctx, START "}" RECT HOLE END,
@@ -235,6 +238,15 @@ static void drawings(Context *ctx, bool rgba)
         " hm 170 20 hs 190 20 190 70 170 70 hc" END, rgba, ctx->frame, -1);
     VERIFY(!pixel(ctx->frame, 140, 90)[3]);
     VERIFY(pixel(ctx->frame, 90, 90)[3]);
+    render(ctx, START "}" RECT
+        " hm 12 50 hq 18 20 24 50 hb 26 55 29 55 32 50 ha 7 7 0 0 1 12 50"
+        " hm 170 20 hs 190 20 190 70 170 70 hp 165 55 hc" END,
+        rgba, ctx->frame, -1);
+    VERIFY(!pixel(ctx->frame, 58, 85)[3] && !pixel(ctx->frame, 64, 95)[3]);
+    VERIFY(pixel(ctx->frame, 55, 74)[3] == 255 && !pixel(ctx->frame, 220, 85)[3]);
+    compare(ctx, START "}" RECT
+        " hm 170 20 hs 190 20 190 70 170 70 hp 165 55 hc" END,
+        START "}" RECT " hm 170 20 hs 190 20 190 70 170 70 165 55 hc" END, rgba);
 
     test_name = "knockout paint locality, overlapping contours and antialiasing";
     const char *paint = START "\\bord6\\2bs3\\shad6\\blur1" NATIVE_RGBA "}" RECT;
@@ -250,6 +262,11 @@ static void drawings(Context *ctx, bool rgba)
     VERIFY(!pixel(ctx->frame, 50, 60)[3] && !pixel(ctx->frame, 100, 90)[3]);
     VERIFY(pixel(ctx->frame, 66, 60)[3] == 255 && pixel(ctx->frame, 176, 55)[3] == 255);
     VERIFY(!pixel(ctx->frame, 186, 60)[3]);
+    render(ctx, START "\\bord3\\shad3\\blur.7}" RECT
+        " km 40 40 kq 55 11 70 40 kb 83 55 92 62 100 40 ka 30 17 0 0 1 40 40"
+        " km 170 20 ks 190 20 190 70 170 70 kp 165 55 kc" END,
+        rgba, ctx->frame, -1);
+    VERIFY(!pixel(ctx->frame, 95, 76)[3] && !pixel(ctx->frame, 220, 85)[3]);
     compare(ctx, START "}" RECT CUT END, START "}" RECT
         " km 50 25 kl 90 25 90 75 50 75 km 70 25 kl 150 25 150 75 70 75" END, rgba);
     render(ctx, START "\\c&H0000FF&}" RECT HOLE

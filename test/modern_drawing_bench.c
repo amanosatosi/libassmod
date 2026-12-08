@@ -1,5 +1,6 @@
 /* Benchmark the public RGBA API with the same harness in both releases. */
 #define _POSIX_C_SOURCE 200809L
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,10 @@ static const struct {
         "\\draw1\\bord3", RECT " hm 50 30 hl 180 30 180 100 50 100"},
     {"knockout", "\\p1\\bord4\\shad5\\blur2\\iclip(80,70,210,140)", RECT,
         "\\draw1\\bord4\\shad5\\blur2", RECT " km 50 30 kl 180 30 180 100 50 100"},
+    {"curved-knockout",
+        "\\p1\\bord4\\shad5\\blur2\\iclip(m 90 100 b 120 70 150 70 180 100 150 130 120 130 90 100)",
+        RECT, "\\draw1\\bord4\\shad5\\blur2",
+        RECT " km 60 60 kq 105 15 150 60 105 105 60 60"},
     {"curves", "\\p1\\bord3", CURVES,
         "\\draw1\\bord3", "m 0 90 q 30 48 60 20 b 95 25 150 -10 180 20"
                            " a 64 88 20 0 1 240 105 l 210 140 60 140"},
@@ -94,7 +99,8 @@ static ASS_Track *make_track(ASS_Library *lib, const char *tags, const char *dra
         "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
         "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n";
     char edited[4096];
-    if (edit > 0 && drawing[0] == 'm') {
+    bool draw_edit = drawing[0] == 'm';
+    if (edit > 0 && draw_edit) {
         char *end;
         double x = strtod(drawing + 1, &end);
         int size = snprintf(edited, sizeof(edited), "m %.3f%s", x + edit * 0.125, end);
@@ -104,7 +110,8 @@ static ASS_Track *make_track(ASS_Library *lib, const char *tags, const char *dra
     }
     int n = snprintf(script, sizeof(script), "%s"
         "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,"
-        "{\\an7\\pos(30,40)%s%s}%s\n", header, tags, edit % 2 ? "\\fscx101" : "", drawing);
+        "{\\an7\\pos(30,40)%s%s}%s\n", header, tags,
+        !draw_edit && edit % 2 ? "\\fscx101" : "", drawing);
     if (n <= 0 || n >= (int) sizeof(script))
         exit(2);
     ASS_Track *track = ass_read_memory(lib, script, n, NULL);

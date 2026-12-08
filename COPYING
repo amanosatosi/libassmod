@@ -13,3 +13,10 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Bundled libtess2
+
+The source in libass/tess is distributed under SGI Free Software License B
+Version 2.0. Its copyright and permission notices appear in
+libass/tess/LICENSE.txt. Include that notice when redistributing libass
+binaries that contain the tessellator.

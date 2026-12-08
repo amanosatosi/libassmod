@@ -1,7 +1,7 @@
 project(
     'libass',
     'c',
-    license: 'ISC',
+    license: ['ISC', 'SGI-B-2.0'],
     meson_version: '>= 0.64.0',
     default_options: [
         'c_std=gnu99',

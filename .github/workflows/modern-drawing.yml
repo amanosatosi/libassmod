@@ -38,6 +38,7 @@ jobs:
           mkdir results
           { git rev-parse HEAD; git -C baseline rev-parse HEAD; lscpu; cc --version; } > results/environment.txt
       - name: Build both releases
+        id: release-build
         run: |
           for side in baseline candidate; do
             src=.
@@ -59,13 +60,13 @@ jobs:
           cmp results/legacy-before.txt results/legacy-after.txt
           candidate-release/pixels "$@"
       - name: Benchmark warm, cold and interactive rendering
-        if: always()
+        if: ${{ !cancelled() && steps.release-build.conclusion == 'success' }}
         run: |
           font=test/fonts/decoration-primary-b.ttf
           echo 'build,workload,cache,height,median_ms,fps,allocation_calls_per_frame,peak_rss_kib' > results/benchmark.csv
           for height in 1080 2160; do
             for cache in warm cold edit; do
-              for work in legacy modern multicolor holes knockout curves multiborder-gradient decorations; do
+              for work in legacy modern multicolor holes knockout curved-knockout curves multiborder-gradient decorations; do
                 for side in baseline candidate; do
                   "$side-release/bench" "$font" "$work" "$height" "$cache" 31 "$side" >> results/benchmark.csv
                 done
