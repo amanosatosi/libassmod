@@ -5127,6 +5127,8 @@ static int decoration_tag(const char *p, const char *end, const char **value)
     while (p < end && (*p >= 'a' && *p <= 'z'))
         p++;
     size_t length = p - first;
+    if (!length)
+        return -1;
     for (int i = 0; i <= DEC_EXTEND; i++)
         if (names[i] && strlen(names[i]) == length && !memcmp(names[i], first, length)) {
             *value = p;

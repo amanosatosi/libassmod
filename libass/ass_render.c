@@ -11316,7 +11316,8 @@ static void prepare_decoration_paint(GlyphInfo *g, const DecorationSpec *spec)
 
 static bool same_decoration_geometry(const GlyphInfo *a, const GlyphInfo *b, int kind)
 {
-    if (a->line != b->line || a->font != b->font || a->font_size != b->font_size ||
+    if (a->line != b->line || a->font != b->font || a->face_index != b->face_index ||
+            a->font_size != b->font_size ||
             a->pos.y != b->pos.y || a->scale_x != b->scale_x || a->scale_y != b->scale_y ||
             a->scale_fix != b->scale_fix || a->frx != b->frx || a->fry != b->fry ||
             a->frz != b->frz || a->curved_angle != b->curved_angle || a->z != b->z ||
