@@ -37,6 +37,7 @@ extern "C" {
 #endif
 
 #include "../Include/tesselator.h"
+#include "tess_alignment.h"
 
 struct BucketAlloc *createBucketAlloc( TESSalloc* alloc, const char *name,
 									  unsigned int itemSize, unsigned int bucketSize );

@@ -36,7 +36,7 @@ libass_libass_internal_la_SOURCES = \
     libass/tess/Source/mesh.c libass/tess/Source/mesh.h \
     libass/tess/Source/priorityq.c libass/tess/Source/priorityq.h \
     libass/tess/Source/sweep.c libass/tess/Source/sweep.h \
-    libass/tess/Source/tess.c libass/tess/Source/tess.h \
+    libass/tess/Source/tess.c libass/tess/Source/tess.h libass/tess/Source/tess_alignment.h \
     libass/ass_bitmap.h libass/ass_bitmap.c libass/ass_blur.c \
     libass/ass_rasterizer.h libass/ass_rasterizer.c \
     libass/ass_render.h libass/ass_event_reuse.h libass/ass_render.c libass/ass_render_api.c \

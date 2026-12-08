@@ -35,6 +35,9 @@
 #include "sweep.h"
 #include "dict.h"
 
+TESS_STATIC_ASSERT(tess_dict_bucket_item_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(DictNode));
+
 /* really tessDictListNewDict */
 Dict *dictNewDict( TESSalloc* alloc, void *frame, int (*leq)(TESStesselator *frame, ActiveRegion *key1, ActiveRegion *key2) )
 {
@@ -57,6 +60,10 @@ Dict *dictNewDict( TESSalloc* alloc, void *frame, int (*leq)(TESStesselator *fra
 	if (alloc->dictNodeBucketSize > 4096)
 		alloc->dictNodeBucketSize = 4096;
 	dict->nodePool = createBucketAlloc( alloc, "Dict", sizeof(DictNode), alloc->dictNodeBucketSize );
+	if (!dict->nodePool) {
+		alloc->memfree(alloc->userData, dict);
+		return NULL;
+	}
 
 	return dict;
 }

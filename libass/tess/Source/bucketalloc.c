@@ -29,9 +29,11 @@
 ** Author: Mikko Mononen, July 2009.
 */
 
+#include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../Include/tesselator.h"
+#include "bucketalloc.h"
 
 //#define CHECK_BOUNDS
 
@@ -53,20 +55,36 @@ struct BucketAlloc
 	TESSalloc* alloc;
 };
 
+enum { BUCKET_HEADER_SIZE = TESS_ALIGN_UP(sizeof(Bucket), TESS_ALLOC_ALIGNMENT) };
+TESS_STATIC_ASSERT(tess_bucket_header_alignment, BUCKET_HEADER_SIZE % TESS_ALLOC_ALIGNMENT == 0);
+TESS_STATIC_ASSERT(tess_bucket_types_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(Bucket) &&
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(BucketAlloc) &&
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(void *));
+
 static int CreateBucket( struct BucketAlloc* ba )
 {
-	size_t size;
+	unsigned int size;
 	Bucket* bucket;
 	void* freelist;
 	unsigned char* head;
 	unsigned char* it;
 
 	// Allocate memory for the bucket
-	size = sizeof(Bucket) + ba->itemSize * ba->bucketSize;
-	bucket = (Bucket*)ba->alloc->memalloc( ba->alloc->userData, size );
-	if ( !bucket )
+	if ( ba->bucketSize > (UINT_MAX - BUCKET_HEADER_SIZE) / ba->itemSize )
 		return 0;
-	bucket->next = 0;
+	size = BUCKET_HEADER_SIZE + ba->itemSize * ba->bucketSize;
+	void* storage = ba->alloc->memalloc( ba->alloc->userData, size );
+	if ( !storage )
+		return 0;
+	head = (unsigned char*)storage + BUCKET_HEADER_SIZE;
+	if ( !TESS_IS_ALIGNED(storage, TESS_ALLOC_ALIGNMENT) ||
+		 !TESS_IS_ALIGNED(head, TESS_ALLOC_ALIGNMENT) ||
+		 ba->itemSize % TESS_ALLOC_ALIGNMENT ) {
+		ba->alloc->memfree( ba->alloc->userData, storage );
+		return 0;
+	}
+	bucket = (Bucket*)storage;
 
 	// Add the bucket into the list of buckets.
 	bucket->next = ba->buckets;
@@ -74,8 +92,7 @@ static int CreateBucket( struct BucketAlloc* ba )
 
 	// Add new items to the free list.
 	freelist = ba->freelist;
-	head = (unsigned char*)bucket + sizeof(Bucket);
-	it = head + ba->itemSize * ba->bucketSize;
+	it = (unsigned char*)bucket + size;
 	do
 	{
 		it -= ba->itemSize;
@@ -99,13 +116,22 @@ static void *NextFreeItem( struct BucketAlloc *ba )
 struct BucketAlloc* createBucketAlloc( TESSalloc* alloc, const char* name,
 									  unsigned int itemSize, unsigned int bucketSize )
 {
-	BucketAlloc* ba = (BucketAlloc*)alloc->memalloc( alloc->userData, sizeof(BucketAlloc) );
+	if ( !bucketSize || itemSize > UINT_MAX - (TESS_ALLOC_ALIGNMENT - 1) )
+		return 0;
+	void* storage = alloc->memalloc( alloc->userData, sizeof(BucketAlloc) );
+	if ( !storage )
+		return 0;
+	if ( !TESS_IS_ALIGNED(storage, TESS_ALIGNOF(BucketAlloc)) ) {
+		alloc->memfree( alloc->userData, storage );
+		return 0;
+	}
+	BucketAlloc* ba = (BucketAlloc*)storage;
 
 	ba->alloc = alloc;
 	ba->name = name;
-	ba->itemSize = itemSize;
-	if ( ba->itemSize < sizeof(void*) )
-		ba->itemSize = sizeof(void*);
+	if ( itemSize < sizeof(void*) )
+		itemSize = sizeof(void*);
+	ba->itemSize = (unsigned int) TESS_ALIGN_UP(itemSize, TESS_ALLOC_ALIGNMENT);
 	ba->bucketSize = bucketSize;
 	ba->freelist = 0;
 	ba->buckets = 0;
@@ -132,6 +158,7 @@ void* bucketAlloc( struct BucketAlloc *ba )
 
 	// Pop item from in front of the free list.
 	it = ba->freelist;
+	assert(TESS_IS_ALIGNED(it, TESS_ALLOC_ALIGNMENT));
 	ba->freelist = NextFreeItem( ba );
 
 	return it;
@@ -139,6 +166,7 @@ void* bucketAlloc( struct BucketAlloc *ba )
 
 void bucketFree( struct BucketAlloc *ba, void *ptr )
 {
+	assert(TESS_IS_ALIGNED(ptr, TESS_ALLOC_ALIGNMENT));
 #ifdef CHECK_BOUNDS
 	int inBounds = 0;
 	Bucket *bucket;
@@ -147,8 +175,8 @@ void bucketFree( struct BucketAlloc *ba, void *ptr )
 	bucket = ba->buckets;
 	while ( bucket )
 	{
-		void *bucketMin = (void*)((unsigned char*)bucket + sizeof(Bucket));
-		void *bucketMax = (void*)((unsigned char*)bucket + sizeof(Bucket) + ba->itemSize * ba->bucketSize);
+		void *bucketMin = (void*)((unsigned char*)bucket + BUCKET_HEADER_SIZE);
+		void *bucketMax = (void*)((unsigned char*)bucket + BUCKET_HEADER_SIZE + ba->itemSize * ba->bucketSize);
 		if ( ptr >= bucketMin && ptr < bucketMax )
 		{
 			inBounds = 1;
@@ -176,6 +204,8 @@ void bucketFree( struct BucketAlloc *ba, void *ptr )
 
 void deleteBucketAlloc( struct BucketAlloc *ba )
 {
+	if ( !ba )
+		return;
 	TESSalloc* alloc = ba->alloc;
 	Bucket *bucket = ba->buckets;
 	Bucket *next;

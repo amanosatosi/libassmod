@@ -45,6 +45,13 @@
 #define TRUE 1
 #define FALSE 0
 
+TESS_STATIC_ASSERT(tess_object_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(TESStesselator));
+TESS_STATIC_ASSERT(tess_object_jump_alignment,
+				   offsetof(TESStesselator, env) % TESS_JUMP_ALIGNMENT == 0);
+TESS_STATIC_ASSERT(tess_region_bucket_item_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(ActiveRegion));
+
 #define Dot(u,v)	(u[0]*v[0] + u[1]*v[1] + u[2]*v[2])
 
 #if defined(FOR_TRITE_TEST_PROGRAM) || defined(TRUE_PROJECT)
@@ -408,6 +415,9 @@ struct EdgeStackNode {
 	EdgeStackNode *next;
 };
 
+TESS_STATIC_ASSERT(tess_stack_bucket_item_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(EdgeStackNode));
+
 struct EdgeStack {
 	EdgeStackNode *top;
 	struct BucketAlloc *nodeBucket;
@@ -609,10 +619,15 @@ TESStesselator* tessNewTess( TESSalloc* alloc )
 	* are initialized where they are used.
 	*/
 
-	tess = (TESStesselator *)alloc->memalloc( alloc->userData, sizeof( TESStesselator ));
-	if ( tess == NULL ) {
-		return 0;          /* out of memory */
+	void* storage = alloc->memalloc( alloc->userData, sizeof( TESStesselator ));
+	if ( !storage )
+		return NULL;
+	if ( !TESS_IS_ALIGNED(storage, TESS_ALLOC_ALIGNMENT) ||
+		 !TESS_IS_ALIGNED((char*)storage + offsetof(TESStesselator, env), TESS_JUMP_ALIGNMENT) ) {
+		alloc->memfree( alloc->userData, storage );
+		return NULL;
 	}
+	tess = (TESStesselator*)storage;
 	tess->alloc = *alloc;
 	/* Check and set defaults. */
 	if (tess->alloc.meshEdgeBucketSize == 0)
@@ -646,6 +661,10 @@ TESStesselator* tessNewTess( TESSalloc* alloc )
 		tess->alloc.regionBucketSize = 4096;
 	tess->regionPool = createBucketAlloc( &tess->alloc, "Regions",
 										 sizeof(ActiveRegion), tess->alloc.regionBucketSize );
+	if ( !tess->regionPool ) {
+		alloc->memfree( alloc->userData, tess );
+		return NULL;
+	}
 
 	// Initialize to begin polygon.
 	tess->mesh = NULL;

@@ -28,6 +28,7 @@
 #include "ass_drawing.h"
 #include "ass_font.h"
 #include "tess/Include/tesselator.h"
+#include "tess/Source/tess_alignment.h"
 
 #define DRAWING_INITIAL_POINTS 100
 #define DRAWING_INITIAL_SEGMENTS 100
@@ -667,14 +668,14 @@ static bool parse_path(DrawingPath *path, const char *text, bool prefixes)
 #define BOOLEAN_MAX_POINTS 8192
 #define BOOLEAN_MAX_BYTES (32 * 1024 * 1024)
 
-typedef union tess_block TessBlock;
-union tess_block {
-    struct {
-        TessBlock *next, **previous;
-        size_t size;
-    } link;
-    long double alignment;
+typedef struct tess_block TessBlock;
+struct tess_block {
+    TessBlock *next, **previous;
+    size_t size;
 };
+
+/* Both the metadata and the payload start at aligned offsets. */
+enum { TESS_BLOCK_HEADER_SIZE = TESS_ALIGN_UP(sizeof(TessBlock), TESS_ALLOC_ALIGNMENT) };
 
 typedef struct {
     jmp_buf oom;
@@ -684,45 +685,62 @@ typedef struct {
     TESSreal points[BOOLEAN_MAX_POINTS][2];
 } TessWorkspace;
 
+TESS_STATIC_ASSERT(tess_block_alignment, TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(TessBlock));
+TESS_STATIC_ASSERT(tess_block_payload_alignment,
+                   TESS_BLOCK_HEADER_SIZE % TESS_ALLOC_ALIGNMENT == 0);
+TESS_STATIC_ASSERT(tess_workspace_alignment,
+                   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(TessWorkspace));
+TESS_STATIC_ASSERT(tess_workspace_jump_alignment,
+                   offsetof(TessWorkspace, oom) % TESS_JUMP_ALIGNMENT == 0);
+
 static void *path_tess_alloc(void *opaque, unsigned size)
 {
     TessWorkspace *work = opaque;
-    size_t total = (size_t) size + sizeof(TessBlock);
-    if (size > BOOLEAN_MAX_BYTES || total > BOOLEAN_MAX_BYTES - work->bytes)
+    if (size > BOOLEAN_MAX_BYTES - TESS_BLOCK_HEADER_SIZE ||
+            (size_t) size + TESS_BLOCK_HEADER_SIZE > BOOLEAN_MAX_BYTES - work->bytes)
         longjmp(work->oom, 1);
-    TessBlock *block = malloc(total);
+    size_t total = (size_t) size + TESS_BLOCK_HEADER_SIZE;
+    TessBlock *block = ass_aligned_alloc(TESS_ALLOC_ALIGNMENT, total, false);
     if (!block)
         longjmp(work->oom, 1);
-    block->link.size = size;
-    block->link.previous = &work->blocks;
-    block->link.next = work->blocks;
+    void *payload = (char *) block + TESS_BLOCK_HEADER_SIZE;
+    if (!TESS_IS_ALIGNED(block, TESS_ALLOC_ALIGNMENT) ||
+            !TESS_IS_ALIGNED(payload, TESS_ALLOC_ALIGNMENT)) {
+        ass_aligned_free(block);
+        longjmp(work->oom, 1);
+    }
+    block->size = size;
+    block->previous = &work->blocks;
+    block->next = work->blocks;
     if (work->blocks)
-        work->blocks->link.previous = &block->link.next;
+        work->blocks->previous = &block->next;
     work->blocks = block;
     work->bytes += total;
-    return block + 1;
+    return payload;
+}
+
+static void free_path_tess_block(TessWorkspace *work, TessBlock *block)
+{
+    *block->previous = block->next;
+    if (block->next)
+        block->next->previous = block->previous;
+    work->bytes -= block->size + TESS_BLOCK_HEADER_SIZE;
+    ass_aligned_free(block);
 }
 
 static void path_tess_free(void *opaque, void *ptr)
 {
-    if (!ptr)
-        return;
-    TessWorkspace *work = opaque;
-    TessBlock *block = (TessBlock *) ptr - 1;
-    *block->link.previous = block->link.next;
-    if (block->link.next)
-        block->link.next->link.previous = block->link.previous;
-    work->bytes -= block->link.size + sizeof(TessBlock);
-    free(block);
+    if (ptr)
+        free_path_tess_block(opaque, (TessBlock *) ((char *) ptr - TESS_BLOCK_HEADER_SIZE));
 }
 
 static void *path_tess_realloc(void *opaque, void *ptr, unsigned size)
 {
     void *result = path_tess_alloc(opaque, size);
     if (ptr) {
-        TessBlock *block = (TessBlock *) ptr - 1;
-        memcpy(result, ptr, FFMIN(size, block->link.size));
-        path_tess_free(opaque, ptr);
+        TessBlock *block = (TessBlock *) ((char *) ptr - TESS_BLOCK_HEADER_SIZE);
+        memcpy(result, ptr, FFMIN(size, block->size));
+        free_path_tess_block(opaque, block);
     }
     return result;
 }
@@ -736,7 +754,10 @@ static TESStesselator *new_path_tess(TessWorkspace *work)
         .meshFaceBucketSize = 32, .dictNodeBucketSize = 32,
         .regionBucketSize = 32,
     };
-    return tessNewTess(&allocator);
+    TESStesselator *tess = tessNewTess(&allocator);
+    if (!tess)
+        longjmp(work->oom, 1);
+    return tess;
 }
 
 static bool flatten_point(TessWorkspace *work, ASS_DVector p)
@@ -1042,12 +1063,15 @@ bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
             ass_outline_add_rect(outline, inner.x_min, inner.y_max, inner.x_max, inner.y_min);
         }
     } else {
-        TessWorkspace *work = calloc(1, sizeof(*work));
-        ok = work && drawing_boolean(work, outline, mode == DRAWING_KNOCKOUT ? NULL : add, sub);
+        TessWorkspace *work = ass_aligned_alloc(TESS_ALLOC_ALIGNMENT, sizeof(*work), true);
+        ok = false;
         if (work) {
-            while (work->blocks)
-                path_tess_free(work, work->blocks + 1);
-            free(work);
+            if (TESS_IS_ALIGNED(work, TESS_ALLOC_ALIGNMENT)) {
+                ok = drawing_boolean(work, outline, mode == DRAWING_KNOCKOUT ? NULL : add, sub);
+                while (work->blocks)
+                    free_path_tess_block(work, work->blocks);
+            }
+            ass_aligned_free(work);
         }
     }
     for (int i = 0; i < PATH_OPERATIONS; i++)

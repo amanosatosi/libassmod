@@ -46,6 +46,11 @@
 */
 typedef struct { TESShalfEdge e, eSym; } EdgePair;
 
+TESS_STATIC_ASSERT(tess_mesh_bucket_item_alignment,
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(EdgePair) &&
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(TESSvertex) &&
+				   TESS_ALLOC_ALIGNMENT >= TESS_ALIGNOF(TESSface));
+
 /* MakeEdge creates a new pair of half-edges which form their own loop.
 * No vertex or face structures are allocated, but these must be assigned
 * before the current edge operation is completed.
@@ -608,6 +613,13 @@ TESSmesh *tessMeshNewMesh( TESSalloc* alloc )
 	mesh->edgeBucket = createBucketAlloc( alloc, "Mesh Edges", sizeof(EdgePair), alloc->meshEdgeBucketSize );
 	mesh->vertexBucket = createBucketAlloc( alloc, "Mesh Vertices", sizeof(TESSvertex), alloc->meshVertexBucketSize );
 	mesh->faceBucket = createBucketAlloc( alloc, "Mesh Faces", sizeof(TESSface), alloc->meshFaceBucketSize );
+	if (!mesh->edgeBucket || !mesh->vertexBucket || !mesh->faceBucket) {
+		deleteBucketAlloc(mesh->edgeBucket);
+		deleteBucketAlloc(mesh->vertexBucket);
+		deleteBucketAlloc(mesh->faceBucket);
+		alloc->memfree(alloc->userData, mesh);
+		return NULL;
+	}
 
 	v = &mesh->vHead;
 	f = &mesh->fHead;
