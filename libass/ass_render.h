@@ -426,6 +426,9 @@ typedef struct {
     uint8_t draw_sub_x;
     uint8_t draw_sub_y;
     bool from_drawing;
+    bool modern_drawing;
+    Bitmap *knockout;
+    ASS_Vector knockout_pos;
     bool box_surface; // BS3 background/box shadow, exempt except character paint
     ASS_BlendMode blend_mode;
 } CombinedBitmapInfo;
@@ -476,6 +479,7 @@ typedef struct glyph_info {
     ASS_StringView drawing_text;
     int drawing_scale;
     int drawing_pbo;
+    unsigned drawing_group;
     OutlineHashValue *outline;
     ASS_Transform transform;
     ASS_Rect bbox;
@@ -546,6 +550,8 @@ typedef struct glyph_info {
     int flags;
     int decoration_flags;
     bool has_custom_decoration;
+    uint8_t decoration_extension;
+    int32_t decoration_pad_left, decoration_pad_right;
     uint32_t decoration_c[4];
     int fade;
     FadeColorState fade_color;
@@ -588,6 +594,24 @@ bool ass_curved_text_transform_cluster(GlyphInfo *root,
  * uses this before freeing temporary chain nodes, and renderer teardown uses
  * it for the persistent root nodes. */
 void ass_free_glyph_render_resources(GlyphInfo *info);
+
+/* Apply a mask to a completed source-over stack without flattening its
+ * surfaces. T is the unmasked transmittance of all surfaces above this one. */
+static inline void ass_scale_masked_surface(uint8_t *pixel, int channels,
+                                             unsigned opacity, unsigned t)
+{
+    if (opacity == 255)
+        return;
+    if (!opacity) {
+        for (int c = 0; c < channels; c++)
+            pixel[c] = 0;
+        return;
+    }
+    unsigned num = opacity * t;
+    unsigned den = 255u * 65535 - opacity * (65535 - t);
+    for (int c = 0; c < channels; c++)
+        pixel[c] = (pixel[c] * num + den / 2) / den;
+}
 
 typedef struct {
     int segment;
@@ -675,6 +699,8 @@ typedef struct {
 typedef struct {
     double asc, desc;
     int offset, len;
+    GlyphInfo *decoration_left, *decoration_right;
+    int32_t decoration_min, decoration_max;
     ASS_Rect grad_char;
     ASS_Rect grad_outline;
     ASS_Rect grad_shadow;
@@ -888,6 +914,8 @@ struct render_context {
     double font_size;
     int parsed_tags;
     int flags;                  // decoration flags (underline/strike-through)
+    uint8_t decoration_extension;
+    bool has_decoration_extension;
     bool decoration_color_set;
     bool decoration_alpha_set;
     uint32_t decoration_color;
@@ -1034,6 +1062,9 @@ struct render_context {
     ASS_Style override_style_temp_storage;
 
     int drawing_scale;          // currently reading: regular text if 0, drawing otherwise
+    unsigned drawing_group;
+    unsigned next_drawing_group;
+    GlyphInfo *drawing_tail;
     int clip_drawing_scale;
     int clip_drawing_mode;      // 0 = regular clip, 1 = inverse clip
 

@@ -1,5 +1,15 @@
 test_src = files('test.c')
 
+modern_drawing_unit = executable('modern_drawing_unit',
+    files('modern_drawing_selftest.c'),
+    include_directories: incs, dependencies: deps,
+    link_with: libass_for_tools, install: false)
+test('modern-drawing-and-decorations', modern_drawing_unit, args: [
+    join_paths(meson.current_source_dir(), 'fonts', 'decoration-primary-b.ttf'),
+    join_paths(meson.current_source_dir(), 'fonts', 'NotoSansMyanmar-Regular.ttf'),
+    join_paths(meson.current_source_dir(), 'fonts', 'native-vertical-furi.ttf'),
+], timeout: 120)
+
 scroll_unit = executable('scroll_unit',
     files('scroll_selftest.c', '../libass/ass_scroll.c'),
     include_directories: incs, dependencies: deps, install: false)

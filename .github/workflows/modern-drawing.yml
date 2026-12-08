@@ -1,0 +1,71 @@
+name: Modern drawing verification and benchmarks
+on:
+  workflow_dispatch:
+  push:
+    branches: [mangetsu]
+    paths:
+      - '.github/workflows/modern-drawing.yml'
+      - 'libass/ass_drawing.*'
+      - 'libass/ass_render.*'
+      - 'libass/ass_parse.c'
+      - 'libass/tess/**'
+      - 'test/modern_drawing_*.c'
+permissions:
+  contents: read
+jobs:
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 414882c7274e76d946614051f52d88b755b1d94f
+          path: baseline
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build nasm libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libpng-dev
+          mkdir results
+          { git rev-parse HEAD; git -C baseline rev-parse HEAD; lscpu; cc --version; } > results/environment.txt
+      - name: Build both releases
+        run: |
+          for side in baseline candidate; do
+            src=.
+            if [ "$side" = baseline ]; then src=baseline; fi
+            meson setup "$side-release" "$src" --buildtype=release -Ddefault_library=static \
+              -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
+            meson compile -C "$side-release"
+            libs=$(pkg-config --libs freetype2 fontconfig harfbuzz fribidi)
+            cc -O2 -I"$src/libass" test/modern_drawing_selftest.c "$side-release/libass/libass.a" \
+              $libs -lm -o "$side-release/pixels"
+            cc -O2 -I"$src/libass" test/modern_drawing_bench.c "$side-release/libass/libass.a" \
+              $libs -lm -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o "$side-release/bench"
+          done
+      - name: Compare legacy pixels and run new tests
+        run: |
+          set -- test/fonts/decoration-primary-b.ttf test/fonts/NotoSansMyanmar-Regular.ttf test/fonts/native-vertical-furi.ttf
+          baseline-release/pixels "$@" --legacy > results/legacy-before.txt
+          candidate-release/pixels "$@" --legacy > results/legacy-after.txt
+          cmp results/legacy-before.txt results/legacy-after.txt
+          candidate-release/pixels "$@"
+      - name: Benchmark warm, cold and interactive rendering
+        if: always()
+        run: |
+          font=test/fonts/decoration-primary-b.ttf
+          echo 'build,workload,cache,height,median_ms,fps,allocation_calls_per_frame,peak_rss_kib' > results/benchmark.csv
+          for height in 1080 2160; do
+            for cache in warm cold edit; do
+              for work in legacy modern multicolor holes knockout curves multiborder-gradient decorations; do
+                for side in baseline candidate; do
+                  "$side-release/bench" "$font" "$work" "$height" "$cache" 31 "$side" >> results/benchmark.csv
+                done
+              done
+            done
+          done
+          cat results/benchmark.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modern-drawing-results
+          path: results/

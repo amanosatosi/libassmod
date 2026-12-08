@@ -1,0 +1,353 @@
+/* Public API pixel checks. The legacy fingerprint also builds against the
+ * preceding release so CI can compare the actual legacy pixel stream. */
+#include <inttypes.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ass.h"
+
+enum { W = 640, H = 360 };
+static const char *test_name;
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr, "%s:%d (%s): %s\n", __FILE__, __LINE__, test_name, #c); \
+    exit(1); \
+} } while (0)
+
+#define RECT "m 0 0 l 200 0 200 100 0 100"
+#define START "{\\an7\\pos(40,40)\\draw1"
+#define LEGACY "{\\an7\\pos(40,40)\\p1}"
+#define END "{\\draw0}"
+#define HOLE " hm 50 25 hl 150 25 150 75 50 75"
+#define CUT " km 50 25 kl 150 25 150 75 50 75"
+#define NATIVE_RGBA "\\1grd(0,&HFFFFFF&,&HFFFFFF&)"
+
+typedef struct {
+    ASS_Library *library;
+    ASS_Renderer *renderer;
+    uint8_t *frame, *reference;
+} Context;
+
+static void quiet(int level, const char *fmt, va_list args, void *data)
+{
+    (void) level; (void) fmt; (void) args; (void) data;
+}
+
+static void add_font(ASS_Library *lib, const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    CHECK(file && !fseek(file, 0, SEEK_END));
+    long size = ftell(file);
+    CHECK(size > 0 && size <= INT_MAX && !fseek(file, 0, SEEK_SET));
+    char *data = malloc(size);
+    CHECK(data && fread(data, 1, size, file) == (size_t) size);
+    fclose(file);
+    ass_add_font(lib, path, data, size);
+    free(data);
+}
+
+static ASS_Track *make_track(Context *ctx, const char *lines)
+{
+    const char *header =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "ScaledBorderAndShadow: yes\nWrapStyle: 0\n[V4+ Styles]\n"
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,"
+        "Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,"
+        "Alignment,MarginL,MarginR,MarginV,Encoding\n"
+        "Style: Default,Deco Primary B,30,&H00FFFFFF,&H00FFFFFF,&H000000FF,&H0000FF00,"
+        "0,0,0,0,100,100,0,0,1,0,0,7,20,30,20,1\n"
+        "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,";
+    size_t size = strlen(header) + strlen(lines) + 2;
+    char *script = malloc(size);
+    CHECK(script);
+    snprintf(script, size, "%s%s\n", header, lines);
+    ASS_Track *track = ass_read_memory(ctx->library, script, strlen(script), NULL);
+    free(script);
+    CHECK(track && track->n_events > 0);
+    return track;
+}
+
+static void put_pixel(uint8_t *out, int x, int y, const unsigned p[4])
+{
+    if (x < 0 || x >= W || y < 0 || y >= H)
+        return;
+    uint8_t *dst = out + 4 * (y * W + x);
+    for (int c = 0; c < 4; c++)
+        dst[c] = p[c] + (dst[c] * (255 - p[3]) + 127) / 255;
+}
+
+static void capture(Context *ctx, ASS_Track *track, bool rgba, long long time,
+                    uint8_t *frame, int type)
+{
+    memset(frame, 0, W * H * 4);
+    if (rgba) {
+        ASS_ImageRGBA *images = ass_render_frame_rgba(ctx->renderer, track, time, NULL);
+        for (ASS_ImageRGBA *img = images; img; img = img->next) {
+            if (type >= 0 && img->type != type)
+                continue;
+            for (int y = 0; y < img->h; y++)
+                for (int x = 0; x < img->w; x++) {
+                    const uint8_t *p = img->rgba + (size_t) y * img->stride + 4 * x;
+                    unsigned pixel[4] = { p[0], p[1], p[2], p[3] };
+                    put_pixel(frame, img->dst_x + x, img->dst_y + y, pixel);
+                }
+        }
+        ass_free_images_rgba(images);
+    } else {
+        for (ASS_Image *img = ass_render_frame(ctx->renderer, track, time, NULL); img; img = img->next) {
+            if (type >= 0 && img->type != type)
+                continue;
+            for (int y = 0; y < img->h; y++)
+                for (int x = 0; x < img->w; x++) {
+                    unsigned a = (img->bitmap[(size_t) y * img->stride + x] *
+                                  (255 - (img->color & 255)) + 127) / 255;
+                    unsigned pixel[4] = {
+                        (a * (img->color >> 24) + 127) / 255,
+                        (a * ((img->color >> 16) & 255) + 127) / 255,
+                        (a * ((img->color >> 8) & 255) + 127) / 255, a
+                    };
+                    put_pixel(frame, img->dst_x + x, img->dst_y + y, pixel);
+                }
+        }
+    }
+}
+
+static void render(Context *ctx, const char *text, bool rgba, uint8_t *frame, int type)
+{
+    ASS_Track *track = make_track(ctx, text);
+    capture(ctx, track, rgba, 10, frame, type);
+    ass_free_track(track);
+}
+
+static const uint8_t *pixel(const uint8_t *frame, int x, int y)
+{
+    return frame + 4 * (y * W + x);
+}
+
+static void compare(Context *ctx, const char *a, const char *b, bool rgba)
+{
+    render(ctx, a, rgba, ctx->frame, -1);
+    render(ctx, b, rgba, ctx->reference, -1);
+    CHECK(!memcmp(ctx->frame, ctx->reference, W * H * 4));
+}
+
+static void drawings(Context *ctx, bool rgba)
+{
+    test_name = "shared coordinates and all nine anchors";
+    for (int an = 1; an <= 9; an++) {
+        char text[512];
+        snprintf(text, sizeof(text), "{\\an%d\\pos(320,180)\\draw1\\c&H0000FF&}"
+            "m -25 -50 l 175 -50 175 50 -25 50"
+            "{\\c&HFFFFFF&}m 25 -25 l 125 -25 125 25 25 25" END, an);
+        render(ctx, text, rgba, ctx->frame, -1);
+        int left = 320 - ((an - 1) % 3) * 100;
+        int top = 180 - (2 - (an - 1) / 3) * 50;
+        const uint8_t *red = pixel(ctx->frame, left + 10, top + 10);
+        const uint8_t *white = pixel(ctx->frame, left + 100, top + 50);
+        CHECK(red[0] == 255 && red[1] == 0 && red[3] == 255);
+        CHECK(white[0] == 255 && white[1] == 255 && white[3] == 255);
+        CHECK(!pixel(ctx->frame, left - 1, top + 10)[3]);
+        CHECK(!pixel(ctx->frame, left + 10, top - 1)[3]);
+    }
+
+    test_name = "independent modes, scale, fractional geometry and subpaths";
+    compare(ctx, START "\\fscx150\\fscy75}" RECT END,
+            START "}m 0 0 l 300 0 300 75 0 75" END, rgba);
+    compare(ctx, START "}m -10.5 -20.5 l 189.5 -20.5 189.5 79.5 -10.5 79.5" END,
+            START "}" RECT END, rgba);
+    compare(ctx, START "}m -15.375 -2 l 184.25 -2 184.25 98 -15.375 98" END,
+            START "}m 0 0 l 199.625 0 199.625 100 0 100" END, rgba);
+    compare(ctx, "{\\an7\\pos(40,40)\\p4\\draw1}" RECT END,
+            START "}" RECT END, rgba);
+    compare(ctx, START "\\p1}" RECT "{\\p0}",
+            LEGACY RECT "{\\p0}", rgba);
+    compare(ctx, START "}m 0 0 l 20 0 20 20 0 20 m 40 40 l 60 40 60 60 40 60" END,
+            START "}m 0 0 l 20 0 20 20 0 20{\\c&HFFFFFF&}m 40 40 l 60 40 60 60 40 60" END, rgba);
+    compare(ctx, START "}m 0 0 l 100 0 100 100 q 99 a 8 8 0 1 hl 30 40 "
+                "n 9 10 l 0 100 ha 2 2 0 0 0 10 10 hm 1"
+                " m 1e220 1e220 l 1e220 2 3 4" END,
+            START "}m 0 0 l 100 0 100 100 0 100" END, rgba);
+
+    test_name = "quadratic equivalence and vector clips";
+    render(ctx, START "}m 0 60 q 60 -60 120 60 l 120 90 0 90" END, rgba, ctx->frame, -1);
+    render(ctx, START "}m 0 60 b 40 -20 80 -20 120 60 l 120 90 0 90" END, rgba, ctx->reference, -1);
+    unsigned difference = 0;
+    for (size_t i = 3; i < W * H * 4; i += 4)
+        difference += abs(ctx->frame[i] - ctx->reference[i]);
+    CHECK(difference < 2000);
+    CHECK(pixel(ctx->frame, 100, 60)[3] == 255);
+    compare(ctx,
+        START "\\clip(m 40 100 q 100 -20 160 100 l 160 140 40 140)}" RECT END,
+        START "\\iclip(m 40 40 l 240 40 240 140 40 140"
+              " m 40 100 l 40 140 160 140 160 100 q 100 -20 40 100)}" RECT END, rgba);
+
+    test_name = "arc degeneracy, radius correction, rotation and sweep";
+    compare(ctx, START "}m 0 0 a 0 50 30 1 0 200 0 25 40 0 0 1 200 0"
+                        " l 200 100 0 100" END, START "}" RECT END, rgba);
+    compare(ctx, START "}m 0 0 a 10 10 0 0 1 100 0 l 100 40 0 40" END,
+                 START "}m 0 0 a 50 50 0 0 1 100 0 l 100 40 0 40" END, rgba);
+    compare(ctx, START "}m 0 0 a -70 45 30 1 1 100 0 l 100 90 0 90" END,
+                 START "}m 0 0 a 70 45 390 1 1 100 0 l 100 90 0 90" END, rgba);
+    render(ctx, START "}m 0 0 a 70 45 30 1 0 100 0 l 100 90 0 90" END, rgba, ctx->frame, -1);
+    render(ctx, START "}m 0 0 a 70 45 30 1 1 100 0 l 100 90 0 90" END, rgba, ctx->reference, -1);
+    CHECK(memcmp(ctx->frame, ctx->reference, W * H * 4));
+
+    test_name = "winding-independent overlapping and exterior holes";
+    compare(ctx, START "}" RECT HOLE END,
+            START "}" RECT " hm 50 25 hl 50 75 150 75 150 25" END, rgba);
+    compare(ctx, START "}" RECT HOLE END,
+        START "}" RECT " hm 50 25 hl 60 25 60 75 50 75"
+                       " hm 55 25 hl 55 75 150 75 150 25" END, rgba);
+    compare(ctx, START "}" RECT " hm 150 25 hl 230 25 230 75 150 75"
+            " hm 300 20 hl 400 20 400 80 300 80" END,
+            START "}m 0 0 l 200 0 200 25 150 25 150 75 200 75 200 100 0 100" END, rgba);
+    render(ctx, START "\\bord3\\2bs2}" RECT HOLE
+        " hm 12 50 hq 18 20 24 50 hb 26 55 29 55 32 50 ha 7 7 0 0 1 12 50"
+        " hm 170 20 hs 190 20 190 70 170 70 hc" END, rgba, ctx->frame, -1);
+    CHECK(!pixel(ctx->frame, 140, 90)[3]);
+    CHECK(pixel(ctx->frame, 90, 90)[3]);
+
+    test_name = "knockout paint locality, overlapping contours and antialiasing";
+    const char *paint = START "\\bord6\\2bs3\\shad6\\blur1" NATIVE_RGBA "}" RECT;
+    char text[2048];
+    snprintf(text, sizeof(text), "%s%s" END, paint, CUT);
+    render(ctx, text, rgba, ctx->frame, -1);
+    CHECK(!pixel(ctx->frame, 140, 90)[3] && pixel(ctx->frame, 60, 60)[3] > 250);
+    render(ctx, START "\\bord5\\shad5\\blur1}" RECT
+        " km 192.5 25 kl 225 25 225 125 192.5 125" END, rgba, ctx->frame, -1);
+    CHECK(!pixel(ctx->frame, 243, 95)[3]);
+    CHECK(pixel(ctx->frame, 232, 95)[3] > 0 && pixel(ctx->frame, 232, 95)[3] < 255);
+    compare(ctx, START "}" RECT CUT END, START "}" RECT
+        " km 50 25 kl 90 25 90 75 50 75 km 70 25 kl 150 25 150 75 70 75" END, rgba);
+    render(ctx, START "\\c&H0000FF&}" RECT HOLE
+        "{\\c&H00FF00&}m 25 10 l 175 10 175 90 25 90"
+        " km 30 20 kl 170 20 170 80 30 80" END, rgba, ctx->frame, -1);
+    CHECK(!pixel(ctx->frame, 140, 90)[3]);
+    CHECK(pixel(ctx->frame, 75, 90)[0] == 255);
+    CHECK(pixel(ctx->frame, 67, 90)[1] == 255);
+    snprintf(text, sizeof(text), LEGACY RECT
+        "\nDialogue: 1,0:00:00.00,0:00:05.00,Default,,0,0,0,,%s%s" END, paint, CUT);
+    render(ctx, text, rgba, ctx->frame, -1);
+    CHECK(pixel(ctx->frame, 140, 90)[3] == 255);
+
+    test_name = "gradient, rotation, animation and backward seeking";
+    ASS_Track *track = make_track(ctx,
+        "{\\an5\\move(150,120,380,210,0,4000)\\draw1\\bord3\\2bs2"
+        "\\3grd(iso,&H0000FF&,&HFF0000&)\\t(0,4000,\\frz80\\fscx150)}" RECT HOLE CUT END);
+    capture(ctx, track, rgba, 120, ctx->reference, -1);
+    capture(ctx, track, rgba, 3500, ctx->frame, -1);
+    CHECK(memcmp(ctx->frame, ctx->reference, W * H * 4));
+    capture(ctx, track, rgba, 120, ctx->frame, -1);
+    CHECK(!memcmp(ctx->frame, ctx->reference, W * H * 4));
+    ass_free_track(track);
+}
+
+static void decorations(Context *ctx, bool rgba)
+{
+    test_name = "underline and strike on all horizontal anchors";
+    for (int an = 7; an <= 9; an++) {
+        for (int kind = 0; kind < 3; kind++) {
+            const char *base[] = {"\\u1", "\\s1", "\\u1\\s1"};
+            const char *ext[] = {"\\ule1", "\\sle1", "\\ule1\\sle1"};
+            char a[512], b[512];
+            snprintf(a, sizeof(a), "{\\an%d\\pos(320,30)%s%s}AACCAACC\\NA",
+                an, base[kind], ext[kind]);
+            snprintf(b, sizeof(b), "{\\an%d\\pos(320,30)%s}AACCAACC\\NA", an, base[kind]);
+            render(ctx, a, rgba, ctx->frame, -1);
+            render(ctx, b, rgba, ctx->reference, -1);
+            CHECK(memcmp(ctx->frame, ctx->reference, W * H * 4));
+            for (int y = 0; y < 59; y++)
+                CHECK(!memcmp(pixel(ctx->frame, 0, y), pixel(ctx->reference, 0, y), W * 4));
+        }
+    }
+    test_name = "extension disabled, resets, plain and empty lines";
+    compare(ctx, "{\\u1\\s1\\ule1\\sle1\\r\\u1\\s1}AACCAACC\\NA",
+                 "{\\u1\\s1}AACCAACC\\NA", rgba);
+    compare(ctx, "{\\u1\\s1\\ule0\\sle0}AACCAACC\\NA",
+                 "{\\u1\\s1}AACCAACC\\NA", rgba);
+    compare(ctx, "{\\u1\\s1\\ule1\\sle1}AACCAACC",
+                 "{\\u1\\s1}AACCAACC", rgba);
+    compare(ctx, "{\\u1\\s1\\ule1\\sle1}AACCAACC\\N\\N{\\u0\\s0}A",
+                 "{\\u1\\s1}AACCAACC\\N\\N{\\u0\\s0}A", rgba);
+    compare(ctx, "{\\u1\\ule1}AACCAACC\\NA{\\u0}A",
+                 "{\\u1}AACCAACC\\NA{\\u0}A", rgba);
+
+    test_name = "wrap, columns, fonts, scripts, and paint";
+    const char *flow = "AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AA";
+    char a[1024], b[1024];
+    snprintf(a, sizeof(a), "{\\u1\\ule1\\fscx102.5}%s", flow);
+    snprintf(b, sizeof(b), "{\\u1\\fscx102.5}%s", flow);
+    render(ctx, a, rgba, ctx->frame, -1);
+    render(ctx, b, rgba, ctx->reference, -1);
+    CHECK(memcmp(ctx->frame, ctx->reference, W * H * 4));
+    const char *mixed = "AA|AACCAA\\N{\\fs24\\fnNoto Sans Myanmar}ဆာတို့|"
+        "{\\fs35\\fnNative Vertical Furi}漢字\\N{\\fs25\\fnDeco Primary B}AA";
+    snprintf(a, sizeof(a), "{\\col1\\box1\\frz5\\bord1\\u1\\s1\\ule1\\sle1" NATIVE_RGBA "}%s", mixed);
+    snprintf(b, sizeof(b), "{\\col1\\box1\\frz5\\bord1\\u1\\s1" NATIVE_RGBA "}%s", mixed);
+    render(ctx, a, rgba, ctx->frame, IMAGE_TYPE_SHADOW);
+    render(ctx, b, rgba, ctx->reference, IMAGE_TYPE_SHADOW);
+    CHECK(!memcmp(ctx->frame, ctx->reference, W * H * 4));
+    render(ctx, a, rgba, ctx->frame, -1);
+    render(ctx, b, rgba, ctx->reference, -1);
+    CHECK(memcmp(ctx->frame, ctx->reference, W * H * 4));
+}
+
+static void fingerprint_legacy(Context *ctx)
+{
+    test_name = "legacy fingerprint";
+    const char *cases[] = {
+        LEGACY RECT "{\\p0}",
+        "{\\an5\\pos(150,150)\\p3\\pbo3\\bord5\\2bs1\\shad4\\blur.5}"
+        "m -30 -20 b 300 -80 390 120 390 200 l 10 215 "
+        "{\\1c&H0000FF&}m 0 0 s 50 50 150 10 150 100 p 50 100 c{\\p0}ACA",
+        "{\\an8\\pos(200,80)\\p1\\iclip(m 180 90 l 205 90 200 120 180 120)}" RECT,
+        "{\\an7\\pos(50,40)\\u1\\s1\\bord1\\q2\\box1}ACCA\\N{\\fs20}ACA",
+        "{\\an8\\p1\\bord1\\1grd(0,&H0000FF&,&HFF0000&)}" RECT
+        "{\\c&H00FF00&}m 40 30 l 60 30 60 50 40 50{\\p0}",
+    };
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (int rgba = 0; rgba < 2; rgba++)
+        for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+            render(ctx, cases[i], rgba, ctx->frame, -1);
+            for (size_t j = 0; j < W * H * 4; j++)
+                hash = (hash ^ ctx->frame[j]) * UINT64_C(1099511628211);
+        }
+    printf("%016" PRIx64 "\n", hash);
+}
+
+int main(int argc, char **argv)
+{
+    test_name = "font and renderer initialization";
+    bool legacy = argc == 5 && !strcmp(argv[4], "--legacy");
+    CHECK(argc == 4 || legacy);
+    Context ctx = {0};
+    ctx.library = ass_library_init();
+    CHECK(ctx.library);
+    ass_set_message_cb(ctx.library, quiet, NULL);
+    for (int i = 1; i < 4; i++)
+        add_font(ctx.library, argv[i]);
+    ctx.renderer = ass_renderer_init(ctx.library);
+    CHECK(ctx.renderer);
+    ass_set_fonts(ctx.renderer, NULL, "Deco Primary B", ASS_FONTPROVIDER_NONE, NULL, 1);
+    ass_set_frame_size(ctx.renderer, W, H);
+    ass_set_storage_size(ctx.renderer, W, H);
+    ctx.frame = malloc(W * H * 4);
+    ctx.reference = malloc(W * H * 4);
+    CHECK(ctx.frame && ctx.reference);
+    if (legacy)
+        fingerprint_legacy(&ctx);
+    else
+        for (int rgba = 0; rgba < 2; rgba++) {
+            drawings(&ctx, rgba);
+            decorations(&ctx, rgba);
+        }
+    free(ctx.frame);
+    free(ctx.reference);
+    ass_renderer_done(ctx.renderer);
+    ass_library_done(ctx.library);
+    return 0;
+}

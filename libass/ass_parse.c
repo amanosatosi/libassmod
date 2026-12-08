@@ -1150,6 +1150,8 @@ static bool validate_clip_drawing_token(struct arg token)
     case 's':
     case 'p':
     case 'c':
+    case 'q':
+    case 'a':
         return true;
     default:
         return false;
@@ -7326,6 +7328,13 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             state->shadow_x = xval;
             state->shadow_y = yval;
             column_default(COLUMN_STYLE_SHADOW_X | COLUMN_STYLE_SHADOW_Y);
+        } else if (tag("ule") || tag("sle")) {
+            unsigned flag = p[-3] == 'u' ? DECO_UNDERLINE : DECO_STRIKETHROUGH;
+            if (nargs && argtoi32(*args) == 1) {
+                state->decoration_extension |= flag;
+                state->has_decoration_extension = true;
+            } else
+                state->decoration_extension &= ~flag;
         } else if (tag("s")) {
             int32_t val = argtoi32(*args);
             if (!nargs || !(val == 0 || val == 1))
@@ -7344,12 +7353,28 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             else
                 state->flags &= ~DECO_UNDERLINE;
             column_default(COLUMN_STYLE_UNDERLINE);
+        } else if (tag("draw")) {
+            if (!nested && nargs) {
+                int32_t val = argtoi32(*args);
+                if (val == 1 && !state->drawing_group) {
+                    state->drawing_group = ++state->next_drawing_group;
+                    state->drawing_tail = NULL;
+                    state->drawing_scale = 0;
+                } else if (val == 0 && state->drawing_group) {
+                    state->drawing_group = 0;
+                    state->drawing_tail = NULL;
+                }
+            }
         } else if (tag("pbo")) {
             double val = numeric_argtod(state, *args, state->pbo, NUM_SIGNED);
             state->pbo = val;
         } else if (tag("p")) {
             int32_t val = argtoi32(*args);
             val = (val < 0) ? 0 : val;
+            if (val) {
+                state->drawing_group = 0;
+                state->drawing_tail = NULL;
+            }
             state->drawing_scale = val;
         } else if (tag("q")) {
             int32_t val = argtoi32(*args);

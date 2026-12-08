@@ -1,0 +1,15 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,sans-serif,23,&H00FFFFFF,&H00FFFFFF,&H001E1522,&H602A1E32,0,0,0,0,100,100,0,0,1,1,0,7,25,25,20,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\an7\pos(35,25)\box1\boxp10\u1\ule1}Name: Alexander\NOccupation: Adventurer\NAge: 24\NSpecial ability: Magic resistance
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\an8\pos(320,160)\col1\u1\ule1\s1\sle1}Name|Capacity|Unit\NHP|24|{\u0\s0}({\u1\s1}pts{\u0\s0})\NMP|{\fs17\fscx112.5}14
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\an9\pos(605,255)\u1\ule1\1grd(90,&HFFAAFF&,&HFFFF44&)\frz-4}Latin and 日本語\N{\fnNoto Sans Myanmar}မြန်မာ\N\N{\r\u1}Ordinary underline after reset

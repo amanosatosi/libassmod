@@ -177,6 +177,9 @@ For `\ortho` semantics and examples, see:
 
 ### Vector & clip control
 
+Mangetsu supports independent [modern drawing groups](docs/modern-drawing.md)
+and [extended underlines and strikethroughs](docs/extended-decorations.md).
+
 - `\movevc(x1,y1[,x2,y2[,t1,t2]])`  
   Movable vector clip independent of main motion
 

@@ -1,0 +1,16 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,sans-serif,20,&H00FFFFFF,&H00FFFFFF,&H00231930,&H80000000,0,0,0,0,100,100,0,0,1,2,0,7,20,20,15,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\pos(45,30)\draw1\1c&H5441FF&}m -20 -20 l 180 -20 180 80 -20 80{\1c&HFFFFFF&}m 30.5 5 l 129.5 5 129.5 55 30.5 55{\draw0}
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\pos(335,30)\draw1\bord4\2bs3\2bgrd(iso,&H6666E0&,&HFFFFFF&)\1grd(45,&HDD44AA&,&H66FFFF&)}m 0 0 l 200 0 200 100 0 100 hm 30 50 hq 65 -15 100 50 hb 130 95 155 95 170 50 ha 70 31 15 0 0 30 50{\draw0}
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\pos(45,190)\draw1\bord5\shad5\blur1.2\1c&H87DC55&}m 0 0 l 200 0 200 100 0 100 km 55 50 kq 100 -15 155 50 100 115 55 50 km 145 38 ka 18 24 40 1 1 190 76 kl 148 72{\draw0}
+Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\an5\move(390,245,500,245,1500,8500)\draw1\t(1500,8500,\frz90\fsc125)\1c&HFFAA33&}m 0 50 a 28 50 25 0 1 120 50 l 85 90 35 90{\1c&H2200EE&}m 60 10 s 80 10 80 30 60 40 p 40 30 c{\draw0}

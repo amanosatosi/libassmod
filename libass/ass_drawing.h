@@ -42,4 +42,17 @@ typedef struct ass_drawing_token {
 bool ass_drawing_parse(ASS_Outline *outline, ASS_Rect *cbox,
                        const char *text, ASS_Library *lib);
 
+typedef enum {
+    DRAWING_LEGACY,
+    DRAWING_CLIP,
+    DRAWING_MODERN,
+    DRAWING_KNOCKOUT,
+} ASS_DrawingMode;
+
+#define ASS_EXTENDED_DRAWING_MAX_BYTES (1024 * 1024)
+
+bool ass_drawing_has_extended_curves(const char *text, size_t length);
+bool ass_drawing_parse_extended(ASS_Outline *outline, ASS_Rect *bounds,
+                                const char *text, ASS_DrawingMode mode);
+
 #endif /* LIBASS_DRAWING_H */

@@ -793,21 +793,6 @@ static ASS_ImageRGBA *convert_images_to_rgba(ASS_Renderer *priv, ASS_Image *imgs
  * source-over stack equals masking the completed artwork once, rather than
  * making intersecting borders/shadows increasingly opaque. Q16 transmittance
  * avoids cumulative byte rounding; straight blend RGB remains untouched. */
-static void positioned_alpha_scale_pixel(uint8_t pixel[4], unsigned opacity,
-                                          unsigned transmittance)
-{
-    if (opacity == 255)
-        return; // Including hidden pixels: an opaque mask is an exact identity.
-    if (!opacity) {
-        memset(pixel, 0, 4);
-        return;
-    }
-    unsigned numerator = opacity * transmittance;
-    unsigned denominator = 255u * 65535 - opacity * (65535 - transmittance);
-    for (int c = 0; c < 4; c++)
-        pixel[c] = (pixel[c] * numerator + denominator / 2) / denominator;
-}
-
 static void prepare_positioned_alpha_slide(const ASS_Renderer *renderer,
                                             const PositionedAlphaMask *mask,
                                             MangetsuGradientSlideSampler *sampler)
@@ -865,7 +850,7 @@ static void positioned_alpha_apply_without_scratch(ASS_Renderer *renderer,
             }
             uint8_t *p = img->rgba + (size_t) (y - img->dst_y) * img->stride +
                 (size_t) (x - img->dst_x) * 4;
-            positioned_alpha_scale_pixel(p, opacity, transmittance);
+            ass_scale_masked_surface(p, 4, opacity, transmittance);
         }
     }
 }
@@ -997,7 +982,7 @@ uint64_t ass_rgba_apply_positioned_alpha(ASS_Renderer *renderer, ASS_ImageRGBA *
                 for (int x = left; x < right; x++) {
                     uint8_t *p = row + (size_t) (x - img->dst_x) * 4;
                     unsigned alpha = p[3];
-                    positioned_alpha_scale_pixel(p, opacities[x], transmittance[x]);
+                    ass_scale_masked_surface(p, 4, opacities[x], transmittance[x]);
                     transmittance[x] = (transmittance[x] * (255 - alpha) + 127) / 255;
                 }
             }

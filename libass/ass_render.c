@@ -2925,6 +2925,11 @@ static Bitmap *vector_clip_bitmap(RenderContext *state, ASS_Vector *pos)
     OutlineHashKey ol_key;
     ol_key.type = OUTLINE_DRAWING;
     ol_key.u.drawing.text = state->clip_drawing_text;
+    ol_key.u.drawing.mode = ass_drawing_has_extended_curves(
+        state->clip_drawing_text.str, state->clip_drawing_text.len) ?
+        DRAWING_CLIP : DRAWING_LEGACY;
+    if (ol_key.u.drawing.mode && state->clip_drawing_text.len > ASS_EXTENDED_DRAWING_MAX_BYTES)
+        return NULL;
 
     BitmapHashKey key = {0};
     key.outline = ass_cache_get(render_priv->cache.outline_cache, &ol_key, render_priv);
@@ -3221,103 +3226,193 @@ static void blend_vector_clip_rgba(RenderContext *state, ASS_ImageRGBA *head)
     }
 }
 
-/**
- * \brief Convert TextInfo struct to ASS_Image list
- * Splits glyphs in halves when needed (for \kf karaoke).
- */
+typedef struct {
+    uint8_t *pixels;
+    int x, y, w, h, stride;
+    unsigned opacity;
+} KnockoutSurface;
+
+static bool make_knockout_writable(ASS_Renderer *renderer, ASS_Image *image)
+{
+    ASS_ImagePriv *priv = (ASS_ImagePriv *) image;
+    if (priv->buffer)
+        return true;
+    unsigned align = 1u << renderer->engine.align_order;
+    size_t stride = ass_align(align, (size_t) image->w);
+    if (stride > INT_MAX || stride > (SIZE_MAX - align) / image->h)
+        return false;
+    uint8_t *buffer = ass_aligned_alloc_tagged(
+        align, stride * image->h + align, false, ASS_ALIGNED_ALLOC_LEGACY_IMAGE, priv);
+    if (!buffer)
+        return false;
+    for (int y = 0; y < image->h; y++)
+        memcpy(buffer + stride * y, image->bitmap + (size_t) image->stride * y, image->w);
+    ass_cache_dec_ref(priv->source);
+    priv->source = NULL;
+    priv->buffer = image->bitmap = buffer;
+    image->stride = stride;
+    return true;
+}
+
+static void knock_out_component(ASS_Renderer *renderer, const CombinedBitmapInfo *info,
+                                ASS_Image *legacy, ASS_ImageRGBA *rgba)
+{
+    const Bitmap *mask = info->knockout;
+    if (!legacy && !rgba)
+        return;
+    int64_t mx = (int64_t) info->knockout_pos.x + mask->left;
+    int64_t my = (int64_t) info->knockout_pos.y + mask->top;
+    int x0 = FFMINMAX(mx, 0, renderer->width);
+    int y0 = FFMINMAX(my, 0, renderer->height);
+    int x1 = FFMINMAX(mx + mask->w, 0, renderer->width);
+    int y1 = FFMINMAX(my + mask->h, 0, renderer->height);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    size_t count = 0;
+    for (ASS_Image *img = legacy; img; img = img->next)
+        count++;
+    for (ASS_ImageRGBA *img = rgba; img; img = img->next)
+        count++;
+    KnockoutSurface *surfaces = ass_realloc_array(NULL, count, sizeof(*surfaces));
+    uint16_t *transmittance = ass_realloc_array(NULL, x1 - x0, sizeof(*transmittance));
+    if (!surfaces || !transmittance)
+        goto done;
+
+    size_t n = 0;
+    for (ASS_Image *img = legacy; img; img = img->next) {
+        if (img->dst_x >= x1 || img->dst_y >= y1 ||
+                (int64_t) img->dst_x + img->w <= x0 ||
+                (int64_t) img->dst_y + img->h <= y0 ||
+                !img->bitmap || img->w <= 0 || img->h <= 0)
+            continue;
+        if (!make_knockout_writable(renderer, img))
+            goto done;
+        surfaces[n++] = (KnockoutSurface) {
+            img->bitmap, img->dst_x, img->dst_y, img->w, img->h, img->stride,
+            255 - _a(img->color),
+        };
+    }
+    for (ASS_ImageRGBA *img = rgba; img; img = img->next)
+        if (ass_rgba_image_view_valid(img, "drawing knockout"))
+            surfaces[n++] = (KnockoutSurface) {
+                img->rgba, img->dst_x, img->dst_y, img->w, img->h, img->stride, 255,
+            };
+
+    int channels = rgba ? 4 : 1;
+    for (int y = y0; y < y1; y++) {
+        memset(transmittance, 0xff, (x1 - x0) * sizeof(*transmittance));
+        const uint8_t *coverage = mask->buffer + (size_t) (y - my) * mask->stride;
+        for (size_t i = n; i-- > 0;) {
+            KnockoutSurface *s = &surfaces[i];
+            if (y < s->y || (int64_t) y >= (int64_t) s->y + s->h)
+                continue;
+            int left = FFMAX(x0, s->x);
+            int right = FFMIN(x1, (int64_t) s->x + s->w);
+            uint8_t *row = s->pixels + (size_t) (y - s->y) * s->stride;
+            for (int x = left; x < right; x++) {
+                unsigned cut = coverage[x - mx];
+                if (!cut)
+                    continue;
+                uint16_t *t = transmittance + (x - x0);
+                uint8_t *p = row + (size_t) (x - s->x) * channels;
+                unsigned alpha = channels == 4 ? p[3] : (p[0] * s->opacity + 127) / 255;
+                ass_scale_masked_surface(p, channels, 255 - cut, *t);
+                *t = (*t * (255 - alpha) + 127) / 255;
+            }
+        }
+    }
+
+done:
+    free(transmittance);
+    free(surfaces);
+}
+
+static ASS_Image **render_component_layer(RenderContext *state, CombinedBitmapInfo *info,
+                                         ASS_Image **tail, ASS_ImageRGBA ***rgba_tail,
+                                         int type)
+{
+    int part = info->chat_part;
+    if (part > state->chat_visible)
+        return tail;
+    state->chat_clip_active = part > 0 && state->chat_clips;
+    if (state->chat_clip_active) {
+        state->chat_clip_x0 = state->chat_clips[part].x0;
+        state->chat_clip_x1 = state->chat_clips[part].x1;
+    }
+    select_scroll_clip(state, info->scroll_id);
+    if (type == IMAGE_TYPE_SHADOW) {
+        if (!info->bm_s || state->bs4_box_mode)
+            return tail;
+        if (!info->furi_base_karaoke &&
+                info->effect_type == EF_KARAOKE_REVEAL &&
+                info->effect_timing <= 0)
+            return tail;
+
+        if (info->furi_base_karaoke)
+            return render_furi_base_reveal_regions(
+                state, info, info->bm_s, info->c[3], IMAGE_TYPE_SHADOW, 3,
+                tail, info->image, rgba_tail);
+        return render_glyph(state, info, info->bm_s, info->x, info->y, info->c[3],
+            0, 1000000, tail, IMAGE_TYPE_SHADOW, info->image, 3, 3, rgba_tail);
+    }
+    if (type == IMAGE_TYPE_OUTLINE) {
+        for (int layer = ASS_BORDER_LAYERS_MAX - 1; layer >= 0; layer--)
+            tail = render_border_layer(state, info, layer, tail, rgba_tail);
+        return tail;
+    }
+    if (!info->bm)
+        return tail;
+    if (info->furi_base_karaoke)
+        return render_furi_base_character_regions(state, info, tail, rgba_tail);
+    int layer = 0;
+    if ((info->effect_type == EF_KARAOKE || info->effect_type == EF_KARAOKE_KO ||
+            info->effect_type == EF_KARAOKE_REVEAL) && info->effect_timing <= 0) {
+        if (info->effect_type == EF_KARAOKE_REVEAL)
+            return tail;
+        layer = 1;
+    }
+    if (info->effect_type == EF_KARAOKE_KF)
+        return render_glyph(state, info, info->bm, info->x, info->y, info->c[0],
+            info->c[1], info->effect_timing, tail, IMAGE_TYPE_CHARACTER, info->image,
+            info->karaoke_reverse ? 1 : 0, info->karaoke_reverse ? 0 : 1, rgba_tail);
+    return render_glyph(state, info, info->bm, info->x, info->y, info->c[layer],
+        0, 1000000, tail, IMAGE_TYPE_CHARACTER, info->image, layer, layer, rgba_tail);
+}
+
+/* Legacy events paint by layer; modern components each complete their own
+ * shadow, border and fill before the next component is composited. */
 static ASS_Image *render_text(RenderContext *state, ASS_ImageRGBA **out_rgba)
 {
     ASS_Image *head;
     ASS_Image **tail = &head;
     ASS_ImageRGBA *rgba_head = NULL;
     ASS_ImageRGBA **rgba_tail = out_rgba ? &rgba_head : NULL;
+    ASS_ImageRGBA ***color = out_rgba ? &rgba_tail : NULL;
     unsigned n_bitmaps = state->text_info.n_bitmaps;
     CombinedBitmapInfo *bitmaps = state->text_info.combined_bitmaps;
-
-#define CHAT_BITMAP_VISIBLE(info) \
-    (!(info)->chat_part || (info)->chat_part <= state->chat_visible)
-#define CHAT_BITMAP_CLIP(info) do { \
-    int part = (info)->chat_part; \
-    state->chat_clip_active = part > 0 && state->chat_clips; \
-    if (state->chat_clip_active) { \
-        state->chat_clip_x0 = state->chat_clips[part].x0; \
-        state->chat_clip_x1 = state->chat_clips[part].x1; \
-    } \
-    select_scroll_clip(state, (info)->scroll_id); \
-} while (0)
-
-    for (unsigned i = 0; i < n_bitmaps; i++) {
-        CombinedBitmapInfo *info = &bitmaps[i];
-        if (!CHAT_BITMAP_VISIBLE(info))
-            continue;
-        CHAT_BITMAP_CLIP(info);
-        if (!info->bm_s || state->bs4_box_mode)
-            continue;
-        if (!info->furi_base_karaoke &&
-                info->effect_type == EF_KARAOKE_REVEAL &&
-                info->effect_timing <= 0)
-            continue;
-
-        if (info->furi_base_karaoke)
-            tail = render_furi_base_reveal_regions(
-                state, info, info->bm_s, info->c[3], IMAGE_TYPE_SHADOW, 3,
-                tail, info->image, out_rgba ? &rgba_tail : NULL);
-        else
-            tail = render_glyph(
-                state, info, info->bm_s, info->x, info->y, info->c[3], 0,
-                1000000, tail, IMAGE_TYPE_SHADOW, info->image, 3, 3,
-                out_rgba ? &rgba_tail : NULL);
-    }
-
-    for (unsigned i = 0; i < n_bitmaps; i++) {
-        CombinedBitmapInfo *info = &bitmaps[i];
-        if (!CHAT_BITMAP_VISIBLE(info))
-            continue;
-        CHAT_BITMAP_CLIP(info);
-        for (int layer = ASS_BORDER_LAYERS_MAX - 1; layer >= 0; layer--)
-            tail = render_border_layer(state, info, layer, tail,
-                                       out_rgba ? &rgba_tail : NULL);
-    }
-
-    for (unsigned i = 0; i < n_bitmaps; i++) {
-        CombinedBitmapInfo *info = &bitmaps[i];
-        if (!CHAT_BITMAP_VISIBLE(info))
-            continue;
-        CHAT_BITMAP_CLIP(info);
-        if (!info->bm)
-            continue;
-
-        if (info->furi_base_karaoke) {
-            tail = render_furi_base_character_regions(
-                state, info, tail, out_rgba ? &rgba_tail : NULL);
-        } else if ((info->effect_type == EF_KARAOKE)
-                || (info->effect_type == EF_KARAOKE_KO)
-                || (info->effect_type == EF_KARAOKE_REVEAL)) {
-            if (info->effect_timing > 0)
-                tail =
-                    render_glyph(state, info, info->bm, info->x, info->y,
-                                 info->c[0], 0, 1000000, tail,
-                                 IMAGE_TYPE_CHARACTER, info->image, 0, 0,
-                                 out_rgba ? &rgba_tail : NULL);
-            else if (info->effect_type != EF_KARAOKE_REVEAL)
-                tail =
-                    render_glyph(state, info, info->bm, info->x, info->y,
-                                 info->c[1], 0, 1000000, tail,
-                                 IMAGE_TYPE_CHARACTER, info->image, 1, 1,
-                                 out_rgba ? &rgba_tail : NULL);
-        } else if (info->effect_type == EF_KARAOKE_KF) {
-            tail =
-                render_glyph(state, info, info->bm, info->x, info->y, info->c[0],
-                             info->c[1], info->effect_timing, tail,
-                             IMAGE_TYPE_CHARACTER, info->image,
-                             info->karaoke_reverse ? 1 : 0,
-                             info->karaoke_reverse ? 0 : 1,
-                             out_rgba ? &rgba_tail : NULL);
-        } else
-            tail =
-                render_glyph(state, info, info->bm, info->x, info->y, info->c[0],
-                             0, 1000000, tail, IMAGE_TYPE_CHARACTER, info->image,
-                             0, 0, out_rgba ? &rgba_tail : NULL);
+    static const int types[] = { IMAGE_TYPE_SHADOW, IMAGE_TYPE_OUTLINE, IMAGE_TYPE_CHARACTER };
+    for (int pass = 0; pass < 3; pass++)
+        for (unsigned i = 0; i < n_bitmaps; i++)
+            if (!bitmaps[i].modern_drawing)
+                tail = render_component_layer(state, &bitmaps[i], tail, color, types[pass]);
+    if (state->next_drawing_group) {
+        for (unsigned i = 0; i < n_bitmaps; i++) {
+            CombinedBitmapInfo *info = &bitmaps[i];
+            if (!info->modern_drawing)
+                continue;
+            ASS_Image **component = tail;
+            ASS_ImageRGBA **rgba_component = rgba_tail;
+            for (int pass = 0; pass < 3; pass++)
+                tail = render_component_layer(state, info, tail, color, types[pass]);
+            if (info->knockout) {
+                *tail = NULL;
+                knock_out_component(state->renderer, info, *component, NULL);
+                if (out_rgba) {
+                    *rgba_tail = NULL;
+                    knock_out_component(state->renderer, info, NULL, *rgba_component);
+                }
+            }
+        }
     }
 
     *tail = 0;
@@ -3329,8 +3424,6 @@ static ASS_Image *render_text(RenderContext *state, ASS_ImageRGBA **out_rgba)
         *out_rgba = rgba_head;
     }
     return head;
-#undef CHAT_BITMAP_VISIBLE
-#undef CHAT_BITMAP_CLIP
 }
 
 static void compute_string_bbox(TextInfo *text, ASS_DRect *bbox)
@@ -3971,6 +4064,7 @@ void ass_reset_render_context_explicit(RenderContext *state, ASS_Style *style,
     state->flags =
         (style->Underline ? DECO_UNDERLINE : 0) |
         (style->StrikeOut ? DECO_STRIKETHROUGH : 0);
+    state->decoration_extension = 0;
     state->decoration_color_set = false;
     state->decoration_alpha_set = false;
     state->decoration_color = 0;
@@ -4081,6 +4175,9 @@ init_render_context(RenderContext *state, ASS_Event *event, bool chat_enabled)
     state->detect_collisions = 1;
     state->fade = 0;
     state->drawing_scale = 0;
+    state->drawing_group = state->next_drawing_group = 0;
+    state->drawing_tail = NULL;
+    state->has_decoration_extension = false;
     state->pbo = 0;
     state->movevc = (MoveVCState) {0};
     state->motion = (MotionState) {0};
@@ -4599,6 +4696,10 @@ static void free_render_context(RenderContext *state)
     state->n_line_alignments = state->max_line_alignments = 0;
     free_scroll_contexts(state);
     free_distortion_resources(state);
+    if (state->next_drawing_group)
+        ass_shaper_cleanup(state->shaper, &state->text_info);
+    state->next_drawing_group = 0;
+    state->drawing_tail = NULL;
     free_furi_groups(&state->text_info);
     free_column_layout(&state->text_info);
     free(state->text_info.karaoke_segments);
@@ -4646,20 +4747,25 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
     int32_t asc, desc;
     OutlineHashKey key;
     if (info->drawing_text.str) {
+        if (info->drawing_group && info->drawing_text.len > ASS_EXTENDED_DRAWING_MAX_BYTES)
+            return;
         key.type = OUTLINE_DRAWING;
         key.u.drawing.text = info->drawing_text;
+        key.u.drawing.mode = info->drawing_group ? DRAWING_MODERN : DRAWING_LEGACY;
         val = ass_cache_get(priv->cache.outline_cache, &key, priv);
         if (!val || !val->valid)
             return;
 
-        int32_t scale_base = lshiftwrapi(1, info->drawing_scale - 1);
+        int32_t scale_base = info->drawing_group ? 1 :
+            lshiftwrapi(1, info->drawing_scale - 1);
         double w = scale_base > 0 ? (1.0 / scale_base) : 0;
         scale.x = info->scale_x * w * state->screen_scale_x / priv->par_scale_x;
         scale.y = info->scale_y * w * state->screen_scale_y;
-        desc = 64 * info->drawing_pbo;
+        desc = info->drawing_group ? 0 : 64 * info->drawing_pbo;
         asc = val->asc - desc;
 
-        offset.y = -asc * scale.y;
+        if (!info->drawing_group)
+            offset.y = -asc * scale.y;
     } else {
         key.type = OUTLINE_GLYPH;
         GlyphHashKey *k = &key.u.glyph;
@@ -4685,10 +4791,26 @@ get_outline_glyph(RenderContext *state, GlyphInfo *info)
     info->transform.scale = scale;
     info->transform.offset = offset;
 
-    info->bbox.x_min = ass_lrint(val->cbox.x_min * scale.x + offset.x);
-    info->bbox.y_min = ass_lrint(val->cbox.y_min * scale.y + offset.y);
-    info->bbox.x_max = ass_lrint(val->cbox.x_max * scale.x + offset.x);
-    info->bbox.y_max = ass_lrint(val->cbox.y_max * scale.y + offset.y);
+    ASS_Rect box = val->cbox;
+    if (info->drawing_group) {
+        ASS_Rect bounds = val->drawing_bounds;
+        double x0 = bounds.x_min * scale.x, x1 = bounds.x_max * scale.x;
+        double y0 = bounds.y_min * scale.y, y1 = bounds.y_max * scale.y;
+        if (!(fabs(x0) <= OUTLINE_MAX / 2 && fabs(x1) <= OUTLINE_MAX / 2 &&
+              fabs(y0) <= OUTLINE_MAX / 2 && fabs(y1) <= OUTLINE_MAX / 2)) {
+            info->outline = NULL;
+            return;
+        }
+        info->bbox = (ASS_Rect) {
+            ass_lrint(FFMIN(x0, x1)), ass_lrint(FFMIN(y0, y1)),
+            ass_lrint(FFMAX(x0, x1)), ass_lrint(FFMAX(y0, y1)),
+        };
+        return; // layout metrics belong to the complete group
+    }
+    info->bbox.x_min = ass_lrint(box.x_min * scale.x + offset.x);
+    info->bbox.y_min = ass_lrint(box.y_min * scale.y + offset.y);
+    info->bbox.x_max = ass_lrint(box.x_max * scale.x + offset.x);
+    info->bbox.y_max = ass_lrint(box.y_max * scale.y + offset.y);
 
     if (info->drawing_text.str || priv->settings.shaper == ASS_SHAPING_SIMPLE) {
         info->cluster_advance.x = info->advance.x = ass_lrint(val->advance * scale.x);
@@ -4730,8 +4852,16 @@ size_t ass_outline_construct(void *key, void *value, void *priv)
         {
             ASS_Rect bbox;
             const char *text = outline_key->u.drawing.text.str;  // always zero-terminated
-            if (!ass_drawing_parse(&v->outline[0], &bbox, text, render_priv->library))
+            ASS_DrawingMode mode = outline_key->u.drawing.mode;
+            bool ok = mode == DRAWING_LEGACY ?
+                ass_drawing_parse(&v->outline[0], &bbox, text, render_priv->library) :
+                ass_drawing_parse_extended(&v->outline[0], &bbox, text, mode);
+            if (!ok)
                 return 1;
+            if (mode == DRAWING_MODERN) {
+                v->drawing_bounds = bbox;
+                v->has_knockout = strchr(text, 'k') != NULL;
+            }
             /*
              * Move-only ASS drawings have no contours but still determine
              * layout width and ascent. Legacy KFX uses them to position text
@@ -6191,7 +6321,9 @@ static bool append_glyph_to_target(RenderContext *state,
     if (drawing_text.str) {
         info->drawing_text = drawing_text;
         info->drawing_scale = state->drawing_scale;
-        info->drawing_pbo = lround(state->pbo * object_scale);
+        info->drawing_group = state->drawing_group;
+        if (!info->drawing_group)
+            info->drawing_pbo = lround(state->pbo * object_scale);
     }
 
     double scale_x = state->scale_x * object_scale;
@@ -6282,6 +6414,8 @@ static bool append_glyph_to_target(RenderContext *state,
     if (info->font->desc.vertical && code >= VERTICAL_LOWER_BOUND)
         info->flags |= DECO_ROTATE;
     int decoration_flags = info->flags & (DECO_UNDERLINE | DECO_STRIKETHROUGH);
+    if (!drawing_text.str)
+        info->decoration_extension = decoration_flags & state->decoration_extension;
     info->has_custom_decoration =
         decoration_flags && (state->decoration_color_set ||
                              state->decoration_alpha_set ||
@@ -6870,7 +7004,7 @@ static bool parse_event_fragment(RenderContext *state, char *p)
                 p = ass_parse_override_block(state, p + 1, q);
                 assert(*p == '}');
                 p++;
-            } else if (state->drawing_scale) {
+            } else if (state->drawing_scale || state->drawing_group) {
                 q = p;
                 if (*p == '{')
                     q++;
@@ -6934,6 +7068,25 @@ static bool parse_event_fragment(RenderContext *state, char *p)
                                     &text_info->max_glyphs,
                                     code, drawing_text, false, -1))
             goto fail;
+
+        /* A modern group is one layout object, with an ordered list of paint
+         * components. Only the root takes a shaping, wrapping or bidi slot. */
+        if (drawing_text.str && state->drawing_group && text_info->length >= 2) {
+            GlyphInfo *component = text_info->glyphs + text_info->length - 1;
+            GlyphInfo *previous = component - 1;
+            if (previous->drawing_group == state->drawing_group) {
+                GlyphInfo *node = malloc(sizeof(*node));
+                if (!node)
+                    goto fail;
+                *node = *component;
+                if (state->drawing_tail)
+                    state->drawing_tail->next = node;
+                else
+                    previous->next = node;
+                state->drawing_tail = node;
+                text_info->length--;
+            }
+        }
 
         if (state->column_event && code == '\n') {
             finish_column_cell(state);
@@ -7110,6 +7263,30 @@ static void retrieve_glyphs_from_list(RenderContext *state,
             info = info->next;
         } while (info);
         info = glyphs + i;
+        if (info->drawing_group) {
+            ASS_Rect bounds;
+            rectangle_reset(&bounds);
+            for (GlyphInfo *g = info; g; g = g->next)
+                if (g->outline && g->outline->outline[0].n_segments)
+                    rectangle_update(&bounds, g->bbox.x_min, g->bbox.y_min,
+                                     g->bbox.x_max, g->bbox.y_max);
+            if (bounds.x_min > bounds.x_max)
+                bounds = (ASS_Rect) {0};
+            for (GlyphInfo *g = info; g; g = g->next) {
+                g->transform.offset.x = -bounds.x_min;
+                g->transform.offset.y = -bounds.y_max;
+                g->bbox.x_min -= bounds.x_min;
+                g->bbox.x_max -= bounds.x_min;
+                g->bbox.y_min -= bounds.y_max;
+                g->bbox.y_max -= bounds.y_max;
+                g->fill_bbox = g->bbox;
+            }
+            info->cluster_advance.x = bounds.x_max - bounds.x_min;
+            info->asc = bounds.y_max - bounds.y_min;
+            info->desc = 0;
+            info->bbox = (ASS_Rect) {0, -info->asc, info->cluster_advance.x, 0};
+            continue;
+        }
 
         // Add additional space after italic to non-italic style changes
         if (i && glyphs[i - 1].italic && !info->italic) {
@@ -10258,6 +10435,33 @@ static unsigned glyph_border_depth_mask(const GlyphInfo *info, int flags)
     return mask;
 }
 
+static Bitmap *drawing_knockout_bitmap(RenderContext *state,
+                                       const GlyphInfo *info, ASS_Vector *pos)
+{
+    OutlineHashKey key = {
+        .type = OUTLINE_DRAWING,
+        .u.drawing = { .text = info->drawing_text, .mode = DRAWING_KNOCKOUT },
+    };
+    ASS_Renderer *renderer = state->renderer;
+    BitmapHashKey raster = {0};
+    raster.outline = ass_cache_get(renderer->cache.outline_cache, &key, renderer);
+    if (!raster.outline || !raster.outline->valid ||
+            !raster.outline->outline[0].n_segments)
+        return NULL;
+    double m[3][3];
+    calc_transform_matrix(state, (GlyphInfo *) info, m, NULL);
+    for (int i = 0; i < 3; i++) {
+        m[i][2] += m[i][0] * info->transform.offset.x + m[i][1] * info->transform.offset.y;
+        m[i][0] *= info->transform.scale.x;
+        m[i][1] *= info->transform.scale.y;
+    }
+    raster.perspective = state->perspective_active;
+    if (!quantize_transform(m, pos, NULL, true, &raster))
+        return NULL;
+    Bitmap *mask = ass_cache_get(renderer->cache.bitmap_cache, &raster, state);
+    return mask && mask->buffer ? mask : NULL;
+}
+
 static void render_glyph_list_to_bitmaps(RenderContext *state,
                                          GlyphInfo *glyphs, int length,
                                          unsigned *nb_bitmaps,
@@ -10287,7 +10491,7 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 new_run = true;
             /* Different shaped glyphs can carry different cycle colors even
              * within one HarfBuzz cluster. Never union their paint masks. */
-            if (info->pattern.has_cycle)
+            if (info->pattern.has_cycle || info->drawing_group)
                 new_run = true;
             int flags = 0;
             if (info->border_style == 3)
@@ -10356,6 +10560,8 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
                 current_info->fade_color = info->fade_color;
                 current_info->line = info->line;
                 current_info->from_drawing = info->drawing_text.str != NULL;
+                current_info->modern_drawing = info->drawing_group != 0;
+                current_info->knockout = NULL;
                 current_info->draw_sub_x = 0;
                 current_info->draw_sub_y = 0;
                 for (int j = 0; j < 4; j++)
@@ -10427,6 +10633,9 @@ static void render_glyph_list_to_bitmaps(RenderContext *state,
             get_bitmap_glyph(state, info, current_info->curved_karaoke ? NULL :
                              &current_info->leftmost_x, &pos, &pos_o,
                              &offset, !current_info->bitmap_count, flags);
+            if (info->drawing_group && info->outline && info->outline->has_knockout)
+                current_info->knockout = drawing_knockout_bitmap(
+                    state, info, &current_info->knockout_pos);
 
             if (info->has_distort_bitmap || info->distorted_outline)
                 current_info->has_distortion = true;
@@ -10531,25 +10740,81 @@ static void move_decoration_distort_bitmaps(CompositeHashValue *owned,
     deco->has_distort_bitmap = false;
 }
 
+/* Use visual positions, including column shifts. An undecorated edge glyph
+ * blocks extension on its side even if there is a decorated run inside. */
+static void measure_decoration_extensions(RenderContext *state)
+{
+    TextInfo *text = &state->text_info;
+    if (!state->has_decoration_extension || text->native_vertical ||
+            text->n_lines < 2)
+        return;
+    int32_t left = INT_MAX, right = INT_MIN;
+    for (int i = 0; i < text->n_lines; i++) {
+        LineInfo *line = text->lines + i;
+        line->decoration_left = line->decoration_right = NULL;
+        line->decoration_min = INT_MAX;
+        line->decoration_max = INT_MIN;
+    }
+    for (int i = 0; i < text->length; i++) {
+        GlyphInfo *root = text->glyphs + i;
+        if (root->skip || root->symbol == '\n' || !root->symbol)
+            continue;
+        LineInfo *line = text->lines + root->line;
+        for (GlyphInfo *info = root; info; info = info->next) {
+            if (info->advance.x <= 0 && info != root)
+                continue;
+            int32_t x = info->pos.x;
+            int32_t end = clamp_i64_to_i32((int64_t) x + info->advance.x);
+            if (x < line->decoration_min) {
+                line->decoration_min = x;
+                line->decoration_left = info;
+            }
+            if (end >= line->decoration_max) {
+                line->decoration_max = end;
+                line->decoration_right = info;
+            }
+        }
+        left = FFMIN(left, line->decoration_min);
+        right = FFMAX(right, line->decoration_max);
+    }
+    for (int i = 0; i < text->n_lines; i++) {
+        LineInfo *line = text->lines + i;
+        GlyphInfo *first = line->decoration_left;
+        GlyphInfo *last = line->decoration_right;
+        if (first && first->decoration_extension && left < line->decoration_min)
+            first->decoration_pad_left = clamp_i64_to_i32(
+                (int64_t) left - first->pos.x);
+        if (last && last->decoration_extension && right > line->decoration_max)
+            last->decoration_pad_right = clamp_i64_to_i32(
+                (int64_t) right - last->pos.x);
+    }
+}
+
 static bool append_decoration_bitmap_info(RenderContext *state,
                                           GlyphInfo *info,
+                                          int extend_side,
                                           unsigned *nb_bitmaps,
                                           CombinedBitmapInfo **combined_info)
 {
     TextInfo *text_info = &state->text_info;
     GlyphInfo deco = *info;
     deco.next = NULL;
-    deco.flags = info->decoration_flags | DECO_ONLY;
-    memcpy(deco.c, info->decoration_c, sizeof(deco.c));
+    deco.flags = (extend_side ? info->decoration_extension |
+                             (info->flags & DECO_ROTATE) :
+                             info->decoration_flags) | DECO_ONLY;
+    if (info->has_custom_decoration)
+        memcpy(deco.c, info->decoration_c, sizeof(deco.c));
     MangetsuGradientLayer decoration_gradient =
         deco.mangetsu_gradient.layer[4];
     MangetsuGradientLayer decoration_alpha_gradient =
         deco.mangetsu_gradient.alpha[4];
-    ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
-    if (decoration_gradient.active)
-        deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
-    if (decoration_alpha_gradient.active)
-        deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
+    if (info->has_custom_decoration) {
+        ass_mangetsu_gradient_state_reset(&deco.mangetsu_gradient);
+        if (decoration_gradient.active)
+            deco.mangetsu_gradient.layer[0] = deco.mangetsu_gradient.layer[1] = decoration_gradient;
+        if (decoration_alpha_gradient.active)
+            deco.mangetsu_gradient.alpha[0] = deco.mangetsu_gradient.alpha[1] = decoration_alpha_gradient;
+    }
     deco.outline = NULL;
     deco.distorted_outline = NULL;
     deco.has_distort_bitmap = false;
@@ -10561,6 +10826,20 @@ static bool append_decoration_bitmap_info(RenderContext *state,
     get_outline_glyph(state, &deco);
     if (!deco.outline)
         return true;
+    if (extend_side) {
+        int32_t width = deco.outline->advance;
+        if (width <= 0 || !deco.outline->outline[0].n_segments)
+            return true;
+        double start = extend_side < 0 ? info->decoration_pad_left :
+            width * deco.transform.scale.x;
+        double end = extend_side < 0 ? 0.0 : info->decoration_pad_right;
+        if (end <= start)
+            return true;
+        deco.transform.offset.x = start;
+        deco.transform.scale.x = (end - start) / width;
+        if (deco.border_style == 3)
+            deco.border_style = 1;
+    }
 
     int flags = decoration_filter_flags(&deco);
     ASS_Vector pos, pos_o;
@@ -10696,10 +10975,17 @@ static void render_decoration_list_to_bitmaps(RenderContext *state,
 {
     for (int i = 0; i < length; i++) {
         for (GlyphInfo *info = glyphs + i; info; info = info->next) {
-            if (!info->has_custom_decoration || info->skip)
+            if (info->skip)
                 continue;
-            append_decoration_bitmap_info(state, info, nb_bitmaps,
-                                          combined_info);
+            if (info->has_custom_decoration)
+                append_decoration_bitmap_info(state, info, 0, nb_bitmaps,
+                                              combined_info);
+            if (info->decoration_pad_left)
+                append_decoration_bitmap_info(state, info, -1, nb_bitmaps,
+                                              combined_info);
+            if (info->decoration_pad_right)
+                append_decoration_bitmap_info(state, info, 1, nb_bitmaps,
+                                              combined_info);
         }
     }
 }
@@ -13120,6 +13406,7 @@ static bool render_event(RenderContext *state, ASS_Event *event,
         }
         align_lines(state, max_text_width);
         apply_column_layout(state);
+        measure_decoration_extensions(state);
     }
 
     if (render_priv->measuring_column_groups && !state->expression_baseline) {

@@ -109,6 +109,7 @@ END(GlyphHashKey)
 // its content is duplicated when inserted; the copy is freed when dropped
 START(drawing, drawing_hash_key)
     STRING(text)
+    GENERIC(unsigned, mode)
 END(DrawingHashKey)
 
 // describes an offset outline
