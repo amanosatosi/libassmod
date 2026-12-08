@@ -120,8 +120,9 @@ Numeric geometry and effect values, colors, alpha and attached fill
 gradients can animate through `\t`. The starting and target thickness
 are evaluated from their absolute and font-relative components, so a
 transform can interpolate between `\ut100%` and `\ut4`. Border, shadow
-and blur can animate from inherited values. Separation, extension flags
-and rendering order are discrete and are ignored inside `\t`.
+and blur can animate from inherited values. The new separation and
+rendering-order flags are discrete and are ignored inside `\t`. The existing
+`\ule` and `\sle` flags keep their discrete behavior in transforms.
 
 Numeric operands accept expressions and explicit relative `~+` and
 `~-` increments. In thickness, the final percent sign applies to font

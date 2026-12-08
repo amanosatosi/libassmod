@@ -5258,25 +5258,17 @@ static bool apply_decoration_tag(RenderContext *state, int kind, int property,
     const DecorationSpec *base = &state->default_decoration[kind];
     unsigned bit = 1u << property;
     const bool reset = !nargs;
-    if (property >= DEC_SEPARATE) {
+    if (property == DEC_SEPARATE || property == DEC_LAYER) {
         if (nested || nargs > 1)
             return false;
         int32_t value = 0;
         if (!reset && (!parse_int32_arg_strict(args[0], &value) || value < 0 ||
                 value > (property == DEC_LAYER ? 2 : 1)))
             return false;
-        switch (property) {
-        case DEC_SEPARATE: spec->separate = reset ? base->separate : value; break;
-        case DEC_LAYER: spec->layer = reset ? base->layer : value; break;
-        case DEC_EXTEND: {
-            unsigned flag = 1u << kind;
-            state->decoration_extension &= ~flag;
-            state->decoration_extension |= reset ?
-                state->default_decoration_extension & flag : value ? flag : 0;
-            state->has_decoration_extension |= state->decoration_extension != 0;
-            break;
-        }
-        }
+        if (property == DEC_SEPARATE)
+            spec->separate = reset ? base->separate : value;
+        else
+            spec->layer = reset ? base->layer : value;
         return true;
     }
     if (!(pwr > 0))
@@ -5877,7 +5869,7 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
 
         const char *decoration_value;
         int deco = decoration_tag(p, name_end, &decoration_value);
-        if (deco >= 0) {
+        if (deco >= 0 && deco != DEC_EXTEND) {
             if (state->karaoke_only_parse || state->chat_side_only_parse ||
                     (state->colorcode_parse && !state->style_extension_parse) || has_backslash_arg)
                 continue;
@@ -5896,7 +5888,7 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
             if (apply_decoration_tag(state, *p == 's', deco, args, nargs,
                                      name_end, q, pwr, nested)) {
                 state->decoration_snapshot = NULL;
-                if (deco != DEC_EXTEND && !nested && !state->colorcode_parse)
+                if (!nested && !state->colorcode_parse)
                     ass_column_update_default(state, COLUMN_STYLE_ADVANCED_DECORATION);
             }
             continue;
@@ -7669,7 +7661,11 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
         } else if (tag("ule") || tag("sle")) {
             unsigned flag = p[-3] == 'u' ? DECO_UNDERLINE : DECO_STRIKETHROUGH;
             int32_t value;
-            if (nargs == 1 && parse_int32_arg_strict(*args, &value)) {
+            if (!nargs && !nested && deco == DEC_EXTEND) {
+                state->decoration_extension &= ~flag;
+                state->decoration_extension |= state->default_decoration_extension & flag;
+                state->has_decoration_extension |= state->decoration_extension != 0;
+            } else if (nargs == 1 && parse_int32_arg_strict(*args, &value)) {
                 if (value == 1) {
                     state->decoration_extension |= flag;
                     state->has_decoration_extension = true;

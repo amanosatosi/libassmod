@@ -508,6 +508,7 @@ static void advanced_decorations(Context *ctx, bool rgba)
         "Comment: 0,0:00:00.00,0:00:00.00,Other,,0,0,0,mangetsu-style,{\\ut9\\upad2\\uc&HFF0000&}\n";
     const char *texts[][2] = {
         { U "}AAAA\\NA", U "\\ut6\\upad10\\uc&H0000FF&\\ule1}AAAA\\NA" },
+        { U "\\ule0\\ule}AAAA\\NA", U "\\ut6\\upad10\\uc&H0000FF&\\ule1}AAAA\\NA" },
         { U "\\upad0}AAAA", U "\\ut6\\uc&H0000FF&\\upad0}AAAA" },
         { U "\\upad30\\upad\\ut15\\ut\\uc&HFF0000&\\uc}AAAA",
           U "\\ut6\\upad10\\uc&H0000FF&}AAAA" },
@@ -556,6 +557,7 @@ static void fingerprint_legacy(Context *ctx)
         "{\\u1\\s1\\ule1\\sle1\\5c&HAA3377&\\5a&H80&\\bord2\\shad3}AACCAA\\N{\\fs18}ACA",
         "{\\an8\\box1\\u1\\ule1\\5grd(0,&H0000FF&,&HFF0000&)}AAAACC\\NAC",
         "{\\u1\\ule1\\col1}AAAA|AC\\NA|AACCA",
+        "{\\u1\\s1\\t(2000,3000,\\ule1\\sle1)}AAAA\\NA",
     };
     uint64_t hash = UINT64_C(14695981039346656037);
     for (int rgba = 0; rgba < 2; rgba++)
