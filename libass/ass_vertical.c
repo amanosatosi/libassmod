@@ -14,6 +14,7 @@ typedef enum {
     VERTICAL_UNIT_CJK = 1,
     VERTICAL_UNIT_LATIN = 2,
     VERTICAL_UNIT_MYANMAR = 3,
+    VERTICAL_UNIT_HORIZONTAL,
 } VerticalUnitType;
 
 typedef struct {
@@ -118,7 +119,8 @@ void ass_vertical_prepare_text(RenderContext *state, TextInfo *text)
         g->native_vertical = true;
         VerticalUnitType type = state->vertical_profile ?
             (VerticalUnitType) state->vertical_profile : classify(g->symbol);
-        g->vertical_substitute = type == VERTICAL_UNIT_CJK &&
+        g->vertical_substitute = !g->vertical_stop_group &&
+            type == VERTICAL_UNIT_CJK &&
             cjk_vertical_form(g->symbol);
     }
 }
@@ -130,7 +132,8 @@ void ass_vertical_mark_text_syllables(TextInfo *text)
         if ((text->glyphs[i].is_furi_base || text->glyphs[i - 1].is_furi_base) &&
                 text->glyphs[i].furi_group != text->glyphs[i - 1].furi_group)
             text->glyphs[i].starts_new_run = true;
-        if (myanmar_char(text->glyphs[i].symbol) &&
+        if (!text->glyphs[i].vertical_stop_group &&
+                myanmar_char(text->glyphs[i].symbol) &&
                 ass_myanmar_layout_break(
                     (const uint32_t *) text->event_text,
                     text->length, i))
@@ -194,7 +197,19 @@ static void measure_unit(VerticalUnit *unit, GlyphInfo *glyphs,
     unit->em = em;
     double ink_h = unit->ink ? fmax(0.0, unit->y1 - unit->y0) : 0.0;
     double ink_w = unit->ink ? fmax(0.0, unit->x1 - unit->x0) : 0.0;
-    if (unit->type == VERTICAL_UNIT_CJK) {
+    if (unit->type == VERTICAL_UNIT_HORIZONTAL) {
+        /* Include the measured horizontal advance as well as ink overhang.
+         * The baseline is shared; there is only one vertical cell. */
+        unit->advance = fmax(em, ink_h);
+        unit->width = fmax(em_x * 0.4, ink_w);
+        if (pen > 0) {
+            double right = fmax(unit->ink ? unit->x1 : 0.0, pen);
+            double left = fmin(unit->ink ? unit->x0 : 0.0, 0.0);
+            unit->width = fmax(unit->width, right - left);
+            unit->x0 = left;
+            unit->x1 = right;
+        }
+    } else if (unit->type == VERTICAL_UNIT_CJK) {
         unit->advance = fmax(em, ink_h);
         unit->width = fmax(em_x, ink_w);
     } else {
@@ -213,8 +228,11 @@ static void measure_unit(VerticalUnit *unit, GlyphInfo *glyphs,
     unit->spacing = isfinite(spacing) ?
         fmax(-0.9 * unit->advance,
              fmin(default_gap + spacing, 1000000.0)) : default_gap;
-    if (!unit->ink)
-        unit->x0 = unit->x1 = unit->y0 = unit->y1 = 0.0;
+    if (!unit->ink) {
+        if (unit->type != VERTICAL_UNIT_HORIZONTAL)
+            unit->x0 = unit->x1 = 0.0;
+        unit->y0 = unit->y1 = 0.0;
+    }
     /* The cell encloses fill ink and has a minimum em-derived extent.
      * Advancing between cell edges accounts for unlike glyph bearings. */
     unit->cell_x0 = (unit->x0 + unit->x1 - unit->width) * 0.5;
@@ -304,9 +322,20 @@ static bool vertical_layout(RenderContext *state, TextInfo *text,
         unit->type = state->vertical_profile ?
             (VerticalUnitType) state->vertical_profile : classify(root->symbol);
         unit->sideways = sideways_cluster(root->symbol, unit->type);
-        if (myanmar_char(root->symbol)) {
+        if (root->vertical_stop_group) {
+            unit->type = VERTICAL_UNIT_HORIZONTAL;
+            unit->sideways = false;
             int end = i + 1;
             while (end < length && text->glyphs[end].symbol != '\n' &&
+                   text->glyphs[end].vertical_stop_group == root->vertical_stop_group &&
+                   text->glyphs[end].furi_group == root->furi_group &&
+                   text->glyphs[end].is_furi_base == root->is_furi_base)
+                end++;
+            unit->end = end;
+        } else if (myanmar_char(root->symbol)) {
+            int end = i + 1;
+            while (end < length && text->glyphs[end].symbol != '\n' &&
+                   !text->glyphs[end].vertical_stop_group &&
                    (text->glyphs[end].skip ||
                     (myanmar_char(text->glyphs[end].symbol) &&
                      !ass_myanmar_layout_break(
@@ -314,7 +343,8 @@ static bool vertical_layout(RenderContext *state, TextInfo *text,
                 end++;
             unit->end = end;
         }
-        unit->break_after = unit->type == VERTICAL_UNIT_CJK ||
+        unit->break_after = unit->type == VERTICAL_UNIT_HORIZONTAL ||
+            unit->type == VERTICAL_UNIT_CJK ||
             unit->type == VERTICAL_UNIT_MYANMAR ||
             root->symbol == ' ' || root->symbol == 0xa0;
 #ifdef CONFIG_UNIBREAK

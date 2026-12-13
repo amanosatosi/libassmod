@@ -64,6 +64,29 @@ both axes inside native columns; it never changes the event's block anchor.
 Progressive `\kf`/`\K` karaoke wipes from top to bottom in native
 vertical mode.
 
+## Vertical text stopper (VTS)
+
+In native vertical layout, `\vts1` enables horizontal groups and `\vts0`
+resumes the usual per-script vertical units. Unlike the event-wide controls,
+these two tags can occur anywhere in the text, and are ignored inside `\t`.
+
+```ass
+{\vert1\vts1}Son|Goku
+{\vert1}最強{\vts1}Goku{\vts0}参上
+{\vert1\vts1}မြန်မာ|နိုင်ငံ
+```
+
+An unescaped pipe ends a horizontal group without drawing a glyph. Empty
+groups are ignored. Each nonempty group is one upright, measured vertical
+unit with normal horizontal shaping and letter spacing; automatic wrapping
+cannot split it. `\N` still starts a new column. While active, `\|` draws a
+literal pipe. Outside VTS, pipes retain their existing behavior. Furigana's
+structural separators and escaped pipes retain their existing meaning;
+readings use their ordinary vertical layout, and base groups stay separate
+from adjacent text. VTS has no effect in horizontal ASS layout, defaults to
+off for each event, and remains active across style resets until `\vts0`.
+It is an inline control, not a style metadata default.
+
 ## Examples
 
 ```ass

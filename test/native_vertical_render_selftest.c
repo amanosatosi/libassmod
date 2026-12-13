@@ -238,6 +238,35 @@ int main(void)
     ok &= expect(b.red_mass > 0 && b.blue_mass > 0 &&
                  b.red_x / b.red_mass < b.blue_x / b.blue_mass,
                  "horizontal kf wipe changed direction");
+    ok &= expect(render(lib, renderer,
+        "{\\vert1\\vtype1\\vts1}AB|CD", 0, &a) &&
+        render(lib, renderer, "{\\vert1\\vtype1}ABCD", 0, &b) &&
+        a.max_x - a.min_x > b.max_x - b.min_x &&
+        a.max_y - a.min_y < b.max_y - b.min_y,
+        "VTS did not compact two horizontal rows");
+    ok &= expect(render(lib, renderer,
+        "{\\vert1\\vts1}AB|CD", 0, &a) &&
+        render(lib, renderer, "{\\vert1\\vts1}AB{\\vts0\\vts1}CD", 0, &b) &&
+        a.fill_hash == b.fill_hash,
+        "VTS separator rendered ink or did not end its group");
+    ok &= expect(render(lib, renderer,
+        "{\\vert1}A{\\vts1}BC{\\vts0}D", 0, &a) &&
+        render(lib, renderer, "{\\vert1}ABCD", 0, &b) &&
+        a.max_x - a.min_x > b.max_x - b.min_x,
+        "VTS mid-event enable/disable was ignored");
+    ok &= expect(render(lib, renderer, "{\\vert0\\vts1}A|B", 0, &a) &&
+        render(lib, renderer, "A|B", 0, &b) && a.fill_hash == b.fill_hash,
+        "VTS altered horizontal ASS text");
+    ok &= expect(render(lib, renderer, "{\\vert1\\vts1}A\\|B", 0, &a) &&
+        render(lib, renderer, "{\\vert1\\vts1}A|B", 0, &b) &&
+        a.max_x - a.min_x > b.max_x - b.min_x,
+        "escaped VTS pipe was consumed");
+    ok &= expect(render(lib, renderer, "{\\vert1\\t(\\vts1)}AB", 1000, &a) &&
+        render(lib, renderer, "{\\vert1}AB", 1000, &b) && a.fill_hash == b.fill_hash,
+        "VTS was applied inside a transform");
+    ok &= expect(render(lib, renderer, "{\\vert1\\vts1}မြန်မာ|နိုင်ငံ", 0, &a) &&
+        render(lib, renderer, "{\\vert1\\vts1}Son|Goku\\NVegeta", 0, &b),
+        "VTS Myanmar or explicit column smoke render failed");
     ass_renderer_done(renderer);
     ass_library_done(lib);
     return ok ? 0 : 1;

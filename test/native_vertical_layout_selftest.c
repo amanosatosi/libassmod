@@ -357,6 +357,37 @@ int main(void)
                  "native reading assumed equal advances or inherited wrapping");
     ok &= expect(ink_top(&f->glyphs[1]) - ink_bottom(&f->glyphs[0]) < 10,
                  "native reading inherited event vsp");
+    /* Two horizontal groups and an ordinary vertical glyph. */
+    static const uint32_t stopped[] = {'A', 'B', 'C', 'D', 0x65e5};
+    init(f, stopped, 5, 1, 1);
+    f->glyphs[0].vertical_stop_group = f->glyphs[1].vertical_stop_group = 1;
+    f->glyphs[2].vertical_stop_group = f->glyphs[3].vertical_stop_group = 3;
+    ass_vertical_prepare(&f->state);
+    ok &= expect(ass_vertical_layout(&f->state, 300) &&
+                 f->glyphs[0].pos.y == f->glyphs[1].pos.y &&
+                 f->glyphs[0].pos.x < f->glyphs[1].pos.x &&
+                 f->glyphs[2].pos.y == f->glyphs[3].pos.y &&
+                 f->glyphs[2].pos.y > f->glyphs[0].pos.y &&
+                 f->glyphs[4].pos.y > f->glyphs[2].pos.y &&
+                 f->glyphs[0].curved_angle == 0 &&
+                 f->state.text_info.vertical_bbox.x_max -
+                     f->state.text_info.vertical_bbox.x_min >= 48,
+                 "VTS did not place horizontal groups as measured vertical units");
+    init(f, stopped, 5, 1, 1);
+    f->glyphs[0].vertical_stop_group = f->glyphs[1].vertical_stop_group = 1;
+    f->glyphs[2].vertical_stop_group = f->glyphs[3].vertical_stop_group = 3;
+    ok &= expect(ass_vertical_layout(&f->state, 45) &&
+                 f->glyphs[0].vertical_column == f->glyphs[1].vertical_column &&
+                 f->glyphs[2].vertical_column == f->glyphs[3].vertical_column &&
+                 f->glyphs[0].vertical_column != f->glyphs[2].vertical_column,
+                 "VTS group split across wrapped columns");
+    init(f, cjk, 3, 1, 1);
+    f->glyphs[0].vertical_stop_group = f->glyphs[1].vertical_stop_group = 1;
+    ass_vertical_prepare(&f->state);
+    ok &= expect(!f->glyphs[0].vertical_substitute &&
+                 !f->glyphs[1].vertical_substitute &&
+                 f->glyphs[2].vertical_substitute,
+                 "VTS did not suppress vertical font substitutions locally");
     free(f);
     return ok ? 0 : 1;
 }

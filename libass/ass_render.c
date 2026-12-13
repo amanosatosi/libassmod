@@ -4329,6 +4329,7 @@ init_render_context(RenderContext *state, ASS_Event *event, bool chat_enabled)
     state->karaoke_clip_x0 = 0;
     state->karaoke_clip_x1 = 0;
     state->native_vertical = false;
+    state->vertical_stop_group = 0;
     state->vertical_profile = 0;
     state->vertical_direction = 0;
     state->logical_line_start = 0;
@@ -6327,6 +6328,7 @@ static void split_style_runs_list(GlyphInfo *glyphs, int length,
             !ass_string_equal(last->font->desc.family, info->font->desc.family) ||
             last->font->desc.vertical != info->font->desc.vertical ||
             last->vertical_substitute != info->vertical_substitute ||
+            last->vertical_stop_group != info->vertical_stop_group ||
             last->font_size != info->font_size ||
             last->c[0] != info->c[0] ||
             last->c[1] != info->c[1] ||
@@ -6629,6 +6631,8 @@ static bool append_glyph_to_target(RenderContext *state,
     info->frs = state->frs;
     info->frz = state->frz + info->frs;
     info->native_vertical = state->native_vertical;
+    info->vertical_stop_group = state->native_vertical && !is_furi &&
+        !drawing_text.str ? state->vertical_stop_group : 0;
     info->z = state->z;
     info->ortho = state->ortho;
     info->fax = state->fax;
@@ -7204,6 +7208,16 @@ static bool parse_event_fragment(RenderContext *state, char *p)
                 drawing_text.len = q - p;
                 code = 0xfffc; // object replacement character
                 p = q;
+                break;
+            } else if (state->native_vertical && state->vertical_stop_group &&
+                       *p == '|') {
+                /* A delimiter has no glyph, advance, or karaoke timing. */
+                state->vertical_stop_group = text_info->length + 1;
+                p++;
+            } else if (state->native_vertical && state->vertical_stop_group &&
+                       p[0] == '\\' && p[1] == '|') {
+                code = '|';
+                p += 2;
                 break;
             } else if (state->column_group && *p == '|') {
                 finish_column_cell(state);

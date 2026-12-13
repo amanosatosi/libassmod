@@ -551,6 +551,7 @@ typedef struct glyph_info {
     bool curved_karaoke;        // successful path placement of progressive karaoke
     bool native_vertical;       // Mangetsu owns this glyph's vertical placement
     int vertical_column;        // layout column, separate from ASS metric line
+    int vertical_stop_group;    // nonzero: horizontally shaped unit in native vertical layout
     double z;                   // 3D translation along camera Z
     bool ortho;                 // orthographic projection toggle
     double fax, fay;            // text shearing
@@ -1121,6 +1122,7 @@ struct render_context {
     int karaoke_clip_x0;
     int karaoke_clip_x1;
     bool native_vertical;
+    int vertical_stop_group;    // active VTS group, zero for ordinary vertical flow
     int vertical_profile;       // 0 mixed automatic, 1 CJK, 2 optical, 3 Myanmar
     int vertical_direction;     // 0 automatic, 1 left, 2 right
     double vertical_spacing;

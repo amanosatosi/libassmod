@@ -6086,6 +6086,17 @@ static char *parse_tags(RenderContext *state, char *p, char *end, double pwr,
                         ass_update_font(state);
                 }
             }
+        } else if (tag("vts")) {
+            /* Unlike event-wide vertical settings, VTS can change between
+             * visible characters. Do not animate structural boundaries. */
+            int32_t value;
+            if (!nested && nargs == 1 &&
+                    parse_int32_arg_strict(*args, &value)) {
+                if (value == 0)
+                    state->vertical_stop_group = 0;
+                else if (value == 1 && !state->vertical_stop_group)
+                    state->vertical_stop_group = state->text_info.length + 1;
+            }
         } else if (tag("vtype")) {
             if (!nested && !state->text_info.length) {
                 int32_t value = nargs ? argtoi32(*args) : 0;
