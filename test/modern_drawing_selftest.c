@@ -465,6 +465,18 @@ static void advanced_decorations(Context *ctx, bool rgba)
     Ink extent = ink_bounds(ctx->frame);
     VERIFY(extent.l == thin.l - 5 && extent.r == thin.r + 10);
     VERIFY(pixel(ctx->frame, extent.r - 1, extent.b - 1)[3] > 192);
+    /* Multi-glyph shaped clusters (e.g. Myanmar) must keep \ule1 bounds on
+     * advanced decoration bands for both right- and left-side extensions. */
+    render(ctx, "{\\an7\\pos(40,40)\\fnNoto Sans Myanmar\\fs32\\bord0\\1a&HFF&\\u1\\ua&H00&\\ut4\\ule1\\uc&H0000FF&}"
+        "ဦးတည်ရာ\\Nပွဲတော်မှာ သုံးမယ့်ပိုက်ဆံ", rgba, ctx->frame, -1);
+    Ink myanmar_r = ink_bounds(ctx->frame);
+    VERIFY(myanmar_r.r > myanmar_r.l + 150);
+    VERIFY(pixel(ctx->frame, myanmar_r.r - 2, myanmar_r.t + 2)[3] > 192);
+    render(ctx, "{\\an9\\pos(600,40)\\fnNoto Sans Myanmar\\fs32\\bord0\\1a&HFF&\\u1\\ua&H00&\\ut4\\ule1\\uc&H0000FF&}"
+        "လက်ရှိငွေ\\Nပွဲတော်မှာ သုံးမယ့်ပိုက်ဆံ", rgba, ctx->frame, -1);
+    Ink myanmar_l = ink_bounds(ctx->frame);
+    VERIFY(myanmar_l.r > myanmar_l.l + 150);
+    VERIFY(pixel(ctx->frame, myanmar_l.l + 2, myanmar_l.t + 2)[3] > 192);
 
     test_name = "custom bands: independent paint, stroke, gradients and order";
     render(ctx, U "\\ut5\\uc&HFFFFFF&\\ubord3\\ubc&HFF0000&"

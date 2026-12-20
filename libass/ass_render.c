@@ -11412,23 +11412,38 @@ static void render_advanced_decoration_band(RenderContext *state, TextInfo *text
 {
     GlyphInfo *first = decoration_glyph(text, map, start);
     const DecorationSpec *spec = &first->advanced_decoration->spec[kind];
-    GlyphInfo deco = *first;
-    deco.flags = (first->flags & DECO_ROTATE) | (1u << kind) | DECO_ONLY;
-    deco.decoration_pad_left = 0;
-    deco.decoration_pad_right[0] = deco.decoration_pad_right[1] = 0;
-    OutlineHashValue *metrics = lookup_font_outline(state->renderer, &deco);
+    unsigned flag = 1u << kind;
+    GlyphInfo *metric_glyph = first;
+    for (GlyphInfo *g = first; g; g = g->next)
+        if (g->advance.x > 0) {
+            metric_glyph = g;
+            break;
+        }
+    GlyphInfo metric_deco = *metric_glyph;
+    metric_deco.flags = (first->flags & DECO_ROTATE) | flag | DECO_ONLY;
+    metric_deco.decoration_pad_left = 0;
+    metric_deco.decoration_pad_right[0] = metric_deco.decoration_pad_right[1] = 0;
+    OutlineHashValue *metrics = lookup_font_outline(state->renderer, &metric_deco);
     if (!metrics || !metrics->valid || !metrics->outline[0].n_segments)
         return;
 
     double par = state->renderer->par_scale_x;
     double unit_x = 64 * state->screen_scale_x / par * first->scale_x * first->scale_fix;
     double unit_y = 64 * state->screen_scale_y * first->scale_y * first->scale_fix;
-    double left = first->decoration_pad_left - decoration_value(spec, DEC_LEFT, 0, unit_x);
+    double pad_left = 0;
+    for (GlyphInfo *g = first; g; g = g->next)
+        if ((g->decoration_extension & flag) && g->decoration_pad_left < 0)
+            pad_left = FFMIN(pad_left, (g->pos.x - (double) first->pos.x) / par +
+                                       g->decoration_pad_left);
+    double left = pad_left - decoration_value(spec, DEC_LEFT, 0, unit_x);
     double advance = last->outline ? last->outline->advance * last->scale_x : 0;
     advance = FFMAX(advance, last->cluster_advance.x - (double) last->hspacing_scaled);
-    advance = FFMAX(advance, last->decoration_pad_right[kind]);
-    double right = (last->pos.x - (double) first->pos.x) / par + advance +
-        decoration_value(spec, DEC_RIGHT, 0, unit_x);
+    double right_edge = (last->pos.x - (double) first->pos.x) / par + advance;
+    for (GlyphInfo *g = last; g; g = g->next)
+        if (g->decoration_pad_right[kind] > 0)
+            right_edge = FFMAX(right_edge, (g->pos.x - (double) first->pos.x) / par +
+                                           g->decoration_pad_right[kind]);
+    double right = right_edge + decoration_value(spec, DEC_RIGHT, 0, unit_x);
     double width = right - left;
     double height = decoration_value(spec, DEC_THICKNESS,
         (metrics->cbox.y_max - metrics->cbox.y_min) * first->scale_y, unit_y);
