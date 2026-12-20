@@ -11474,6 +11474,7 @@ static void render_advanced_decoration_band(RenderContext *state, TextInfo *text
     if (!outline || !outline->valid)
         return;
     double m[3][3];
+    GlyphInfo deco = *first;
     calc_transform_matrix(state, &deco, m, NULL);
     for (int at = start; at < end;) {
         GlyphInfo *paint = decoration_glyph(text, map, at);
